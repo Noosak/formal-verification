@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "formal-verification-mcp"
+version = "1.1.0"
+description = "Local Z3 SMT-LIB2 MCP server with anti-vacuity SAT witnesses and batch proving for formal verification workflows."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "z3-solver>=4.12.0",
+    "mcp>=1.2.0",
+]
+
+[project.scripts]
+z3-smt-mcp = "z3_mcp_server:main"
+
+[tool.setuptools]
+package-dir = { "" = "scripts" }
+py-modules = ["z3_mcp_server"]

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "z3_smt": {
+      "command": "z3-smt-mcp",
+      "args": []
+    }
+  }
+}

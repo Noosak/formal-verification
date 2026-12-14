@@ -1,0 +1,155 @@
+{
+  "project": "Minimal TokenLease Golden Fixture",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "git_ref": "fixture@v1",
+  "summary_notes": "Domain-agnostic self-test fixture verifying Gate=PASSED across DAG, Z3 SMT, TLA+ mutation kill, source anchors, and path sanitization.",
+  "layers": [
+    { "id": "L1", "name": "L1 Lease Core", "order": 1 },
+    { "id": "L0", "name": "L0 Primitives", "order": 0 }
+  ],
+  "nodes": [
+    {
+      "id": "lease_core",
+      "label": "Token Lease Engine",
+      "layer": "L1",
+      "sublayer": "Y0",
+      "repo": "examples",
+      "status": "verified",
+      "paths": ["examples/sample_lease.py"],
+      "dag_rules": ["L1 depends only on L0; zero concrete caller imports"],
+      "smt_ids": ["Z1"],
+      "tla_ids": ["TokenLease"],
+      "anchors": [
+        { "symbol": "MAX_GEN", "file": "examples/sample_lease.py:5", "value": "3", "status": "ok" }
+      ]
+    },
+    {
+      "id": "stdlib_leaf",
+      "label": "Stdlib Dataclass Leaf",
+      "layer": "L0",
+      "sublayer": "Y0",
+      "repo": "examples",
+      "status": "exempt",
+      "paths": ["examples/sample_lease.py"],
+      "dag_rules": ["Leaf primitive layer"],
+      "smt_ids": [],
+      "tla_ids": [],
+      "anchors": []
+    }
+  ],
+  "edges": [
+    { "from": "lease_core", "to": "stdlib_leaf", "kind": "allowed", "evidence": "examples/sample_lease.py:3" }
+  ],
+  "dag_violations": [],
+  "assumptions": [
+    {
+      "id": "A1",
+      "model_id": "TokenLease",
+      "category": "atomicity",
+      "statement": "acquire checks owner/MAX_GEN and increments gen atomically in one critical section.",
+      "evidence": "examples/sample_lease.py:13..18",
+      "status": "backed"
+    },
+    {
+      "id": "A2",
+      "model_id": "TokenLease",
+      "category": "fairness",
+      "statement": "Enabled lease transitions eventually execute under weak fairness (WF_vars(Next)).",
+      "evidence": "Host runtime scheduler contract",
+      "status": "contract"
+    }
+  ],
+  "smt_proofs": [
+    {
+      "id": "Z1",
+      "name": "Generation Monotonicity Within MAX_GEN Bound",
+      "logic": "QF_BV",
+      "status": "PROVED",
+      "vacuity_checked": true,
+      "sat_witness": "gen=0, max_gen=3",
+      "nodes": ["lease_core"],
+      "anchors": ["examples/sample_lease.py:5..18"],
+      "summary": "For any 8-bit unsigned gen < MAX_GEN (3), gen + 1 never overflows and strictly exceeds gen."
+    }
+  ],
+  "tla_models": [
+    {
+      "id": "TokenLease",
+      "spec": "examples/TokenLease.tla",
+      "status": "PASS",
+      "generated_states": 78,
+      "distinct_states": 34,
+      "diameter": 8,
+      "coverage_checked": true,
+      "dead_actions": [],
+      "invariants": ["TypeOK", "NoStaleRelease"],
+      "liveness": [],
+      "nodes": ["lease_core"],
+      "action_anchors": [
+        {
+          "action": "Acquire",
+          "file": "examples/sample_lease.py:13..18",
+          "atomicity_note": "Single-thread critical section incrementing gen before returning token.",
+          "status": "ok"
+        },
+        {
+          "action": "ForceReclaim",
+          "file": "examples/sample_lease.py:20..21",
+          "atomicity_note": "Clears owner without resetting gen so stale tokens cannot match.",
+          "status": "ok"
+        },
+        {
+          "action": "Release",
+          "file": "examples/sample_lease.py:23..27",
+          "atomicity_note": "Verifies both owner and token_gen before releasing lease.",
+          "status": "ok"
+        }
+      ],
+      "reachability_witnesses": [
+        { "milestone": "StaleReleaseRejectedAfterReclaim", "reachable": true, "steps": 5 }
+      ],
+      "mutations": [
+        {
+          "config": "TokenLease_Buggy.cfg",
+          "toggle": "EnableGuard = FALSE",
+          "expected_invariant": "NoStaleRelease",
+          "actual_invariant": "NoStaleRelease",
+          "killed": true,
+          "plausibility_checked": true,
+          "trace_steps": [
+            {
+              "step": 1,
+              "action": "Initial predicate",
+              "actor": "System",
+              "state": { "staleReleaseSeen": "FALSE", "gen": "0", "owner": "\"FREE\"", "heldGen": "[A1 |-> 0, A2 |-> 0]" }
+            },
+            {
+              "step": 2,
+              "action": "Acquire line 23, col 5 to line 28, col 33 of module TokenLease",
+              "actor": "Acquire",
+              "state": { "staleReleaseSeen": "FALSE", "gen": "1", "owner": "\"A1\"", "heldGen": "[A1 |-> 1, A2 |-> 0]" }
+            },
+            {
+              "step": 3,
+              "action": "ForceReclaim line 31, col 5 to line 33, col 51 of module TokenLease",
+              "actor": "ForceReclaim",
+              "state": { "staleReleaseSeen": "FALSE", "gen": "1", "owner": "\"FREE\"", "heldGen": "[A1 |-> 1, A2 |-> 0]" }
+            },
+            {
+              "step": 4,
+              "action": "Acquire line 23, col 5 to line 28, col 33 of module TokenLease",
+              "actor": "Acquire",
+              "state": { "staleReleaseSeen": "FALSE", "gen": "2", "owner": "\"A2\"", "heldGen": "[A1 |-> 1, A2 |-> 2]" }
+            },
+            {
+              "step": 5,
+              "action": "Release line 36, col 5 to line 48, col 20 of module TokenLease",
+              "actor": "Release",
+              "state": { "staleReleaseSeen": "TRUE", "gen": "2", "owner": "\"FREE\"", "heldGen": "[A1 |-> 0, A2 |-> 2]" }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

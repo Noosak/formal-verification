@@ -1,0 +1,40 @@
+{
+  "project": "Minimal Attention Fixture (Expected Exit 2)",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "git_ref": "fixture@fail",
+  "summary_notes": "Intentional failing fixture verifying Gate=ATTENTION catches drifted anchors, leaked absolute paths, and missing mutation kills.",
+  "layers": [
+    { "id": "L1", "name": "L1 Lease Core", "order": 1 }
+  ],
+  "nodes": [
+    {
+      "id": "lease_core",
+      "label": "Token Lease Engine",
+      "layer": "L1",
+      "status": "verified",
+      "paths": ["examples/sample_lease.py"],
+      "smt_ids": ["Z1"],
+      "tla_ids": [],
+      "anchors": [
+        { "symbol": "NONEXISTENT_SYMBOL", "file": "examples/sample_lease.py:5", "value": "99", "status": "ok" }
+      ]
+    }
+  ],
+  "edges": [],
+  "dag_violations": [],
+  "assumptions": [],
+  "smt_proofs": [
+    {
+      "id": "Z1",
+      "name": "Leaked Path SMT Example",
+      "logic": "QF_BV",
+      "status": "PROVED",
+      "vacuity_checked": true,
+      "sat_witness": "gen=0",
+      "nodes": ["lease_core"],
+      "anchors": ["/home/example-user/repo/examples/sample_lease.py:5"],
+      "summary": "Intentionally contains a leaked home path to prove --reject-abs-paths fails loudly."
+    }
+  ],
+  "tla_models": []
+}
