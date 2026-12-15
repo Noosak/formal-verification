@@ -21,53 +21,34 @@ anti-drift anchoring, mutation falsification, and visual review output**.
 
 ---
 
-## 0. Proportionality Gate (When to Run vs. Skip)
+## 0. Proportionality Gate & Operating Modes (When to Run vs. Skip)
 
-- **Run** when the user explicitly requests an architecture/boundary audit or visual
-  verification report, when designing or refactoring cross-layer / cross-module
-  architecture, or when adding/updating formal boundary gates.
-- **Skip** for routine single-file edits, trivial bug fixes, documentation tweaks, or
-  local changes that do not cross module/layer boundaries or alter verified invariants.
+- **Mode A — Pre-Code Design Boundary Gate (Before Implementation)**: Run when abstracting a new subsystem, evolving a wire/memory contract, or planning a cross-layer refactor. Verify proposed layer topology, contract-to-capacity invariants (Z3), and abstract concurrency/lifecycle models (TLA+ with `_Buggy.cfg`) against the design spec / ADR *before* writing code, paired with minimal empirical checks for any quantitative assumptions.
+- **Mode B — Post-Implementation Audit Gate**: Run when the user explicitly requests an architecture/boundary audit or visual verification report, after major cross-layer refactors, or when establishing/updating formal boundary gates anchored to exact `file:line` spans.
+- **Skip** for routine single-file edits, trivial bug fixes, documentation tweaks, or local changes that do not cross module/layer boundaries or alter verified invariants.
 
 ---
 
 ## 1. Pillar 1 — Structural Topology & Boundary Gate (DAG)
 
-Turn architectural boundaries into executable, zero-violation checks rather than
-informal conventions:
+Turn architectural boundaries into executable, zero-violation checks rather than informal conventions (applying equally to atomic functional modules and composite architectural layers):
 
-1. **Strict One-Way Layering**: Define ordered tiers (`Upper → Lower`, plus optional
-   intra-layer micro-tiers `Y2 → Y1 → Y0`). Reject every upward or skip-layer edge.
-2. **Sibling Mutual Exclusion (`A ⊥ B`)**: Independent peer families (e.g., pluggable
-   adapters, domain modules, or protocol frontends) must have zero cross-family imports.
-3. **Core / Shared Purity**: Lower and core layers must never import upper-layer
-   presentation semantics, concrete external adapters, or deployment-specific glue.
-   Shared arbitration/coordination layers should operate on opaque/anonymous tokens
-   rather than naming concrete upper-layer roles.
-4. **Artifact / Build Hygiene (When Applicable)**: If the project defines distinct
-   build profiles, feature gates, or restricted artifacts (e.g., stripped/sandbox/release
-   builds), assert forbidden symbols or packages are absent from the built artifact.
-5. **Global Acyclicity Proof**: For complex multi-module or multi-repo graphs, verify
-   global topological acyclicity via a deterministic DAG script and/or Z3 ordering proof
-   (`order(u) > order(v)` for every directed dependency `u → v`).
+1. **Strict One-Way Layering**: Define ordered tiers (`Upper → Lower`, plus optional intra-layer micro-tiers `Y2 → Y1 → Y0`). Reject every upward or skip-layer edge.
+2. **Sibling Mutual Exclusion (`A ⊥ B`)**: Independent peer families (e.g., pluggable adapters, domain modules, or protocol frontends) must have zero cross-family imports.
+3. **Core Purity & Zero-Leakage Contracts**: Lower and core layers must never import upper-layer presentation semantics, concrete external adapters, or deployment-specific glue; conversely, upper/protocol layers must never absorb lower-layer allocator splits, memory-tier credit workarounds, or vendor-SDK state machines. Shared arbitration/coordination layers operate on opaque tokens rather than naming concrete upper-layer roles.
+4. **Data-Plane Orthogonality & Limiter Ownership**: Verify discrete message/slot planes (fixed-capacity pools, selective retry) and continuous FIFO stream planes (ring buffers) stay cleanly separated, and verify no layer is deformed to work around a bottleneck owned by an adjacent layer.
+5. **Artifact / Build Hygiene (When Applicable)**: If the project defines distinct build profiles, feature gates, or restricted artifacts (e.g., stripped/sandbox/release builds), assert forbidden symbols or packages are absent from the built artifact.
+6. **Global Acyclicity Proof**: For complex multi-module or multi-repo graphs, verify global topological acyclicity via a deterministic DAG script and/or Z3 ordering proof (`order(u) > order(v)` for every directed dependency `u → v`).
 
 ---
 
 ## 2. Pillar 2 — Invariant, Bounds & Resource-Matrix Gate (Z3 SMT)
 
-For arithmetic, layout, encoding, and exclusivity invariants that span architectural
-boundaries (wrap-around, capacity limits, header/slice bounds, token/ID bijections,
-resource conflict matrices):
+For arithmetic, layout, encoding, contract-capacity, and exclusivity invariants that span architectural boundaries (wrap-around, guaranteed capacity `pool_bytes >= W * F`, header/slice bounds, token/ID bijections, resource conflict matrices):
 
-1. **Exact Machine Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the
-   implementation's actual integer widths and signedness.
-2. **Mandatory Non-Vacuity**: Always run with `check_vacuity=True` (verify assumptions
-   are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is
-   `UNSAT`). Use `prove_batch` when verifying multiple independent boundary lemmas in one
-   round-trip.
-3. **Anti-Drift Source Anchoring**: Every proved constant, struct size, enum bound, or
-   threshold MUST cite exact `file:line` anchors in the real source code. If a refactor
-   changes an anchored constant or enum, flag `DRIFT` until the proof is re-verified.
+1. **Exact Machine Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the implementation's actual integer widths and signedness.
+2. **Mandatory Non-Vacuity**: Always run with `check_vacuity=True` (verify assumptions are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is `UNSAT`). Use `prove_batch` when verifying multiple independent boundary lemmas in one round-trip.
+3. **Anti-Drift Anchoring**: In **Mode A (Pre-Code)**, anchor every constant, bound, and capacity contract to its design spec / ADR section; in **Mode B (Post-Implementation)**, every proved constant, struct size, enum bound, or threshold MUST cite exact `file:line` anchors in the real source code. If a refactor changes an anchored constant or enum, flag `DRIFT` until the proof is re-verified.
 
 ---
 
