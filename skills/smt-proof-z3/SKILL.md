@@ -46,6 +46,13 @@ Encode state enum + guard predicates; prove:
 1. No reachable transition violates an invariant (`Inv(s) /\ Step(s, s') => Inv(s')`).
 2. Mutually exclusive branches never overlap (`not (guard_a /\ guard_b)`).
 3. Every valid input matches at least one defined transition when totality is required.
+4. **Single-charge transition accounting**: an episode/window flag consumed on transition cannot be charged repeatedly across cascading steps from a single trigger.
+
+#### E. Queueing / rate-capacity & periodic-disturbance progress (Little's Law)
+Never verify static latency/utilization thresholds in isolation from per-tier packet/job periods $T_k$ and concurrency slots $N$:
+1. **Tier saturation consistency**: prove downshift/backpressure triggers fire at or before the tier's Little's-Law ceiling $W_{\max}(k) = N \cdot T_k$ (preventing starvation blind spots where queues overflow while static RTT guards stay silent).
+2. **Target-tier upshift viability**: prove upshift from tier $k \to k+1$ requires measured RTT strictly below a safe fraction of the *target* tier's ceiling (e.g., $\le \alpha \cdot N \cdot T_{k+1}$), preventing guaranteed immediate re-drop ping-pong.
+3. **Periodic-disturbance net progress**: for leaky-bucket hold/recovery timers facing 1 mild disturbance every $K$ ticks, prove net gain per cycle stays positive (`(K - 1) * gain > penalty`) and reaches the hold threshold in bounded time (catches hard-reset `calm = 0` lockouts that untimed fairness hides).
 
 ## Guardrails
 - Keep each proof small and modular (one invariant or equivalence per `prove_property` call) so Z3 solves in milliseconds instead of timing out.

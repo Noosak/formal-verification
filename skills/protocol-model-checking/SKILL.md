@@ -18,8 +18,8 @@ Best for: sliding-window transport, resource borrow/return ownership, producer/c
    - **Ownership uniqueness**: No slot ID is simultaneously owned by two actors (e.g. TX queue, in-flight window, and free pool are pairwise disjoint, and their union equals `0..MaxSlots-1`).
    - **No ghost/duplicate completion**: Every acknowledged/completed sequence number was actually sent and not yet retired.
    - **Deadline monotonicity / no leak**: Cancelled or timed-out slots always return to the free pool.
-3. **Model hostile environments explicitly**: Non-deterministic packet drop, reorder, duplicate delivery, partial reset, and arbitrary scheduling across concurrent actors or cores.
-4. **Check liveness (`PROPERTY`) with fairness (`WF_vars(Next)`)**: e.g. `<> (in_flight = {})` under bounded loss, verifying no deadlock or permanent starvation.
+3. **Model hostile & periodic-disturbance environments explicitly**: Non-deterministic packet drop, reorder, duplicate delivery, partial reset, arbitrary scheduling across concurrent actors/cores, and **bounded-period mild disturbances** (e.g. 1 transient retry every $K$ steps) so liveness catches hard-reset recovery lockouts instead of passing vacuously under "disturbances eventually stop" weak fairness.
+4. **Check liveness (`PROPERTY`) with fairness (`WF_vars(Next)`)**: e.g. `<> (in_flight = {})` under bounded loss, verifying no deadlock or permanent starvation. Also verify **coupled-loop non-interference** when two state machines share a queue or budget (e.g. a drain/catch-up or flush-breaker state must not simultaneously trigger congestion backoff or wind up an independent drift controller).
 5. **Run TLC**: Invoke `tlc` / `sany` from `PATH`, `java -cp "$TLA2TOOLS_JAR" tlc2.TLC`, or the portable zero-dependency runner `run_tlc.py` (auto-discovers Java + `tla2tools.jar` or `tlc` in `PATH`):
    ```bash
    tlc -cleanup -workers auto -coverage 1 -config Spec.cfg Spec.tla

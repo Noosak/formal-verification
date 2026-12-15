@@ -36,7 +36,7 @@ Turn architectural boundaries into executable, zero-violation checks rather than
 1. **Strict One-Way Layering**: Define ordered tiers (`Upper → Lower`, plus optional intra-layer micro-tiers `Y2 → Y1 → Y0`). Reject every upward or skip-layer edge.
 2. **Sibling Mutual Exclusion (`A ⊥ B`)**: Independent peer families (e.g., pluggable adapters, domain modules, or protocol frontends) must have zero cross-family imports.
 3. **Core Purity & Zero-Leakage Contracts**: Lower and core layers must never import upper-layer presentation semantics, concrete external adapters, or deployment-specific glue; conversely, upper/protocol layers must never absorb lower-layer allocator splits, memory-tier credit workarounds, or vendor-SDK state machines. Shared arbitration/coordination layers operate on opaque tokens rather than naming concrete upper-layer roles.
-4. **Data-Plane Orthogonality & Limiter Ownership**: Verify discrete message/slot planes (fixed-capacity pools, selective retry) and continuous FIFO stream planes (ring buffers) stay cleanly separated, and verify no layer is deformed to work around a bottleneck owned by an adjacent layer.
+4. **Data-Plane, Control-Loop & Execution-Plane Orthogonality**: Verify discrete message/slot planes (fixed-capacity pools, selective retry) and continuous FIFO stream planes (ring buffers) stay cleanly separated; verify coupled closed-loop controllers (drift tracking, rate adaptation, backlog drain, timeout/trim breakers) each own a distinct disturbance class without fighting; and verify real-time I/O threads execute zero blocking disk/RPC/synchronous-device calls or blind fixed-interval polling sleeps on hot paths. Verify no layer is deformed to work around a bottleneck owned by an adjacent layer.
 5. **Artifact / Build Hygiene (When Applicable)**: If the project defines distinct build profiles, feature gates, or restricted artifacts (e.g., stripped/sandbox/release builds), assert forbidden symbols or packages are absent from the built artifact.
 6. **Global Acyclicity Proof**: For complex multi-module or multi-repo graphs, verify global topological acyclicity via a deterministic DAG script and/or Z3 ordering proof (`order(u) > order(v)` for every directed dependency `u → v`).
 
@@ -44,7 +44,7 @@ Turn architectural boundaries into executable, zero-violation checks rather than
 
 ## 2. Pillar 2 — Invariant, Bounds & Resource-Matrix Gate (Z3 SMT)
 
-For arithmetic, layout, encoding, contract-capacity, and exclusivity invariants that span architectural boundaries (wrap-around, guaranteed capacity `pool_bytes >= W * F`, header/slice bounds, token/ID bijections, resource conflict matrices):
+For arithmetic, layout, encoding, contract-capacity, queueing-rate, and exclusivity invariants that span architectural boundaries (wrap-around, guaranteed capacity `pool_bytes >= W * F`, Little's-Law tier ceilings $W_{\max}(k) = N \cdot T_k$, periodic-disturbance net progress, single-charge backoff accounting, header/slice bounds, token/ID bijections, resource conflict matrices):
 
 1. **Exact Machine Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the implementation's actual integer widths and signedness.
 2. **Mandatory Non-Vacuity**: Always run with `check_vacuity=True` (verify assumptions are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is `UNSAT`). Use `prove_batch` when verifying multiple independent boundary lemmas in one round-trip.
@@ -87,13 +87,7 @@ while constructing and reviewing any SMT or TLA+ model:
    state-update vs. external-notification boundaries, and timeout/cancel/error paths.
    Prune irrelevant payload bytes or apply `SYMMETRY` to control state explosion—never
    collapse concurrency boundaries.
-2. **Hostile Environment & Assumption Ledger**: Outside the verified module, default to
-   non-deterministic faults (reordering, duplication, loss, stale delivery/ABA,
-   re-entry, cancellation, crash/restart). Every excluded fault, atomicity claim, or
-   fairness assumption (`WF`/`SF`) MUST be logged in an explicit **Assumption Ledger**
-   anchored to `file:line` or a documented hardware/runtime contract. Never add `SF` to
-   external or fallible actions just to make liveness pass; unbacked assumptions count
-   as reviewable blind spots.
+2. **Hostile Environment, Periodic Jitter & Hardware-Axiom Ledger**: Outside the verified module, default to non-deterministic faults (reordering, duplication, loss, stale delivery/ABA, re-entry, cancellation, crash/restart) AND bounded-period mild disturbances (to expose hard-reset recovery lockouts hidden by untimed `WF`). Every excluded fault, atomicity claim, fairness assumption (`WF`/`SF`), or **external hardware/sensor/telemetry scale assumption** (e.g., relative vs. absolute signal units, minimum hardware packet/MTU floor, auxiliary background traffic rate) MUST be logged in an explicit **Assumption Ledger** anchored to `file:line` or an empirical hardware capture. Never add `SF` to external or fallible actions just to make liveness pass; unverified hardware axioms or unbacked assumptions count as reviewable blind spots.
 3. **Small-Scope Minimums**: Never use toy bounds that make the bug class mathematically
    unconstructible: use `>= 2` concurrent actors for races, `>= 3` epochs/states for
    ABA or stale-token re-entry, capacity `C >= 2` with `>= C + 1` requests for
@@ -168,8 +162,7 @@ self-contained interactive HTML report using the bundled helper script:
 
 Before claiming a cross-boundary refactor or audit is complete:
 
-- **Blast-Radius Check**: Map every modified file/constant/state transition back to its
-  owning layer, anchored SMT theorems, covering TLA+ specs, and Action-to-Code anchors.
+- **Blast-Radius & Post-Audit Drift Check**: Map every modified file/constant/state transition back to its owning layer, anchored SMT theorems, covering TLA+ specs, and Action-to-Code anchors. Whenever a follow-up hot-fix edits control thresholds, timers, or feedback guards, re-verify the anchored rate-capacity/progress theorems and paired closed-loop simulation before closing — never leave post-audit edits unverified.
 - **No Silent Degradation**: Never weaken an invariant, widen a forbidden-edge
   allowlist, add an unbacked assumption/`SF`, or skip a failing `_Buggy.cfg` check
   without explicit user approval.
