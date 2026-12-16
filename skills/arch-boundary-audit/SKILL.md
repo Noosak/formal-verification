@@ -23,7 +23,7 @@ anti-drift anchoring, mutation falsification, and visual review output**.
 
 ## 0. Proportionality Gate & Operating Modes (When to Run vs. Skip)
 
-- **Mode A — Pre-Code Design Boundary Gate (Before Implementation)**: Run when abstracting a new subsystem, evolving a wire/memory contract, or planning a cross-layer refactor. Verify proposed layer topology, contract-to-capacity invariants (Z3), and abstract concurrency/lifecycle models (TLA+ with `_Buggy.cfg`) against the design spec / ADR *before* writing code, paired with minimal empirical checks for any quantitative assumptions.
+- **Mode A — Pre-Code Design Boundary Gate (Before Implementation)**: Run when abstracting a new subsystem, evolving a cross-boundary contract, or planning a cross-layer refactor. Verify proposed layer topology, boundary/admission invariants (Z3), and abstract concurrency/lifecycle models (TLA+ with `_Buggy.cfg`) against the design spec / ADR *before* writing code, paired with minimal empirical checks for any quantitative assumptions.
 - **Mode B — Post-Implementation Audit Gate**: Run when the user explicitly requests an architecture/boundary audit or visual verification report, after major cross-layer refactors, or when establishing/updating formal boundary gates anchored to exact `file:line` spans.
 - **Skip** for routine single-file edits, trivial bug fixes, documentation tweaks, or local changes that do not cross module/layer boundaries or alter verified invariants.
 
@@ -33,22 +33,22 @@ anti-drift anchoring, mutation falsification, and visual review output**.
 
 Turn architectural boundaries into executable, zero-violation checks rather than informal conventions (applying equally to atomic functional modules and composite architectural layers):
 
-1. **Strict One-Way Layering**: Define ordered tiers (`Upper → Lower`, plus optional intra-layer micro-tiers `Y2 → Y1 → Y0`). Reject every upward or skip-layer edge.
+1. **Strict One-Way Layering**: Define ordered tiers (`Upper → Lower`, plus optional intra-layer sub-tiers such as orchestration → primitive). Reject every upward or skip-layer edge.
 2. **Sibling Mutual Exclusion (`A ⊥ B`)**: Independent peer families (e.g., pluggable adapters, domain modules, or protocol frontends) must have zero cross-family imports.
-3. **Core Purity & Zero-Leakage Contracts**: Lower and core layers must never import upper-layer presentation semantics, concrete external adapters, or deployment-specific glue; conversely, upper/protocol layers must never absorb lower-layer allocator splits, memory-tier credit workarounds, or vendor-SDK state machines. Shared arbitration/coordination layers operate on opaque tokens rather than naming concrete upper-layer roles.
-4. **Data-Plane, Control-Loop & Execution-Plane Orthogonality**: Verify discrete message/slot planes (fixed-capacity pools, selective retry) and continuous FIFO stream planes (ring buffers) stay cleanly separated; verify coupled closed-loop controllers sharing an observable state each own a distinct disturbance class/timescale without fighting; and verify latency-critical execution paths perform zero blocking I/O, zero synchronous external RPCs, and zero blind fixed-interval polling sleeps. Verify no layer is deformed to work around a bottleneck owned by an adjacent layer.
+3. **Core Purity & Zero-Leakage Contracts**: Lower and core layers must never import upper-layer presentation semantics, concrete external adapters, or deployment-specific glue; conversely, upper/protocol layers must never absorb internal resource-partitioning details or concrete dependency state machines. Shared arbitration/coordination layers operate on opaque tokens rather than naming concrete upper-layer roles.
+4. **Workload, Ownership & Execution-Plane Orthogonality**: Separate workloads with incompatible access or ordering semantics; ensure multiple policies or state machines reacting to shared state have non-conflicting ownership; keep latency-critical execution paths free of blocking I/O or synchronous external RPCs; and never deform an adjacent layer to mask a limiter owned by another layer.
 5. **Artifact / Build Hygiene (When Applicable)**: If the project defines distinct build profiles, feature gates, or restricted artifacts (e.g., stripped/sandbox/release builds), assert forbidden symbols or packages are absent from the built artifact.
 6. **Global Acyclicity Proof**: For complex multi-module or multi-repo graphs, verify global topological acyclicity via a deterministic DAG script and/or Z3 ordering proof (`order(u) > order(v)` for every directed dependency `u → v`).
 
 ---
 
-## 2. Pillar 2 — Invariant, Bounds & Resource-Matrix Gate (Z3 SMT)
+## 2. Pillar 2 — Invariant, Bounds & Contract Gate (Z3 SMT)
 
-For arithmetic, layout, encoding, contract-capacity, stability-envelope, and exclusivity invariants that span architectural boundaries (wrap-around, guaranteed capacity `pool_bytes >= W * F`, Little's-Law mode envelopes $\lambda(m) \cdot W \le N$, recurrent-disturbance net progress, single-charge event accounting, header/slice bounds, token/ID bijections, resource conflict matrices):
+For arithmetic, layout, encoding, and contract invariants that span architectural boundaries — bounds/wrap-around, contract-vs-enforcement coherence (`Advertised(s) => Admissible(s)`), two-sided transition guard precision (`NoPrematureTrigger` and idempotent trigger consumption), mutual exclusion/conflict matrices, and codec/refactor equivalence:
 
 1. **Exact Machine Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the implementation's actual integer widths and signedness.
 2. **Mandatory Non-Vacuity**: Always run with `check_vacuity=True` (verify assumptions are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is `UNSAT`). Use `prove_batch` when verifying multiple independent boundary lemmas in one round-trip.
-3. **Anti-Drift Anchoring**: In **Mode A (Pre-Code)**, anchor every constant, bound, and capacity contract to its design spec / ADR section; in **Mode B (Post-Implementation)**, every proved constant, struct size, enum bound, or threshold MUST cite exact `file:line` anchors in the real source code. If a refactor changes an anchored constant or enum, flag `DRIFT` until the proof is re-verified.
+3. **Anti-Drift Anchoring**: In **Mode A (Pre-Code)**, anchor every constant, bound, and boundary contract to its design spec / ADR section; in **Mode B (Post-Implementation)**, every proved constant, struct size, enum bound, or guard threshold MUST cite exact `file:line` anchors in the real source code. If a refactor changes an anchored constant, enum, or predicate, flag `DRIFT` until the proof is re-verified.
 
 ---
 
@@ -83,30 +83,54 @@ while constructing and reviewing any SMT or TLA+ model:
 
 1. **Atomicity Split Discipline**: Never merge multi-step code into one atomic TLA+
    action across a real preemption or observation boundary. Always split across lock
-   releases, non-atomic read-check-write sequences, async/IO/message hops,
-   state-update vs. external-notification boundaries, and timeout/cancel/error paths.
-   Prune irrelevant payload bytes or apply `SYMMETRY` to control state explosion—never
-   collapse concurrency boundaries.
-2. **Hostile Environment, Recurrent Disturbance & Environment-Axiom Ledger**: Outside the verified module, default to non-deterministic faults (reordering, duplication, loss, stale delivery/ABA, re-entry, cancellation, crash/restart) AND bounded-rate recurrent disturbances (to expose hard-reset starvation hidden by untimed `WF`). Every excluded fault, atomicity claim, fairness assumption (`WF`/`SF`), or **external environment assumption** (telemetry units/scales, physical/OS lower bounds, background workload) MUST be logged in an explicit **Assumption Ledger** anchored to `file:line` or an empirical measurement. Never add `SF` to external or fallible actions just to make liveness pass; unverified environment axioms or unbacked assumptions count as reviewable blind spots.
-3. **Small-Scope Minimums**: Never use toy bounds that make the bug class mathematically
-   unconstructible: use `>= 2` concurrent actors for races, `>= 3` epochs/states for
-   ABA or stale-token re-entry, capacity `C >= 2` with `>= C + 1` requests for
-   exhaustion/eviction/wrap, and exact `QF_BV` bit-widths (never unbounded `Int`) for
-   fixed-width machine arithmetic in Z3.
-4. **Four-Way Fidelity Calibration**:
+   releases, non-atomic read-check-write sequences, concurrent multi-field publication
+   boundaries (updating local state fields before publishing a shared visibility
+   counter/flag), async/IO/message hops, state-update vs. external-notification
+   boundaries, and timeout/cancel/error paths. Prune irrelevant payload bytes or apply
+   `SYMMETRY` to control state explosion—never collapse concurrency boundaries.
+2. **Hostile Environment, Recurrent Faults & Assumption Ledger with Lower-Level Handoff**:
+   Outside the verified module, default to adversarial and recurrent external faults
+   (reordering, duplication, loss, stale delivery/ABA, re-entry, cancellation,
+   crash/restart, and recurring faults so liveness is not vacuous under "faults stop
+   forever"). Log every excluded fault, atomicity claim, fairness premise (`WF`/`SF`),
+   external environment axiom, and **folded-out sub-state detail** in an explicit
+   **Assumption Ledger** anchored to `file:line` or an external contract, and require an
+   explicit **Lower-Level Verifier Handoff** (memory-ordering audit, `loom`/CBMC,
+   sanitizer, or targeted test) for every detail abstracted away by the coarse model.
+   Never add `SF` to external or fallible actions just to make liveness pass; unbacked
+   assumptions or unhanded-off abstraction seams count as reviewable blind spots.
+3. **Small-Scope Minimums & Full Lifecycle**: Never use toy bounds that make the bug
+   class mathematically unconstructible: use `>= 2` concurrent actors for races, `>= 3`
+   epochs/states for ABA or stale-token re-entry, capacity `C >= 2` with `>= C + 1`
+   requests for exhaustion/eviction/wrap, and exact `QF_BV` bit-widths (never unbounded
+   `Int`) for fixed-width machine arithmetic in Z3. Whenever participants or resources can
+   enter, exit, or reconfigure dynamically, model dynamic lifecycle transitions
+   (`Create/Open`, `Destroy/Close`, `Reconfigure`) interleaved with active/constrained
+   states—never freeze dynamic topology into static `Init`.
+4. **Five-Way Fidelity Calibration**:
    - **Reachability Witness**: Beyond 0 dead actions (`-coverage 1`), verify key
      positive and recovery milestones are actually reachable (e.g., temporary negated
      milestone check) so safety isn't trivially satisfied by idling.
    - **Counterexample Plausibility Audit**: Inspect every `_Buggy.cfg` trace step
      against real source code. An impossible step means the model is under-constrained;
      inability to reproduce a known real bug class means the model is over-constrained.
-   - **Action-to-Code Traceability**: Map each TLA+ `Action` and key state variable to
-     its `file:line` span and lock/async boundary so code edits surface as `DRIFT`.
+   - **Bidirectional Action-to-Code Exhaustiveness (`model ↔ code`)**: Map each TLA+
+     `Action` and key state variable forward (`action -> file:line` plus lock/async
+     boundary) AND perform **reverse entry exhaustiveness** (`code -> model`): enumerate
+     *all* production call sites that create, mutate, enforce, or unblock a protected
+     invariant or blocked state and confirm none bypass the model.
+   - **Two-Sided Guard & Contract Coherence**: Encode exact implementation boolean
+     predicates (not idealized paraphrases); for irreversible, rejecting, or fallback
+     transitions prove both post-action safety and `NoPrematureTrigger` (paired with a
+     `_Buggy` mutation); and prove `Advertised(s) => Admissible(s)` for exported
+     readiness/capability queries.
    - **Trace Conformance (High-Risk Paths)**: Optionally replay representative TLC
      traces as deterministic unit tests against the real implementation.
 5. **Red-Flag Veto**: Reject models built around a patch instead of the underlying
    interaction, super-atomic transitions, tautological invariants (`TypeOK`-only),
-   unbacked guards/`SF`, or `N=1` bounds. See
+   unbacked guards/`SF`, `N=1` bounds, static-only `Init` hiding dynamic lifecycle
+   bypasses, unexamined reverse code entries, one-sided safety proofs without
+   `NoPrematureTrigger` on destructive guards, or unhanded-off abstraction seams. See
    [references/audit-templates.md](./references/audit-templates.md) for checklists.
 
 ---
@@ -162,11 +186,21 @@ self-contained interactive HTML report using the bundled helper script:
 
 Before claiming a cross-boundary refactor or audit is complete:
 
-- **Blast-Radius & Post-Audit Drift Check**: Map every modified file/constant/state transition back to its owning layer, anchored SMT theorems, covering TLA+ specs, and Action-to-Code anchors. Whenever a follow-up edit modifies control thresholds, timers, or transition guards, re-verify the anchored stability/progress theorems and paired closed-loop tests before closing — never leave post-audit edits unverified.
+- **Blast-Radius & Post-Audit Drift Check**: Map every modified file/constant/state
+  transition back to its owning layer, anchored SMT theorems, covering TLA+ specs, and
+  Action-to-Code anchors. Whenever a follow-up edit modifies anchored bounds, predicates,
+  or state-transition guards, re-verify the affected proofs and regression tests before
+  closing — never leave post-audit edits unverified.
+- **Stale-Proof Retirement**: Treat any proof, assertion, or model anchored to retired
+  fields, removed paths, or superseded contracts as `DRIFT / OBSOLETE` and delete or
+  rewrite it in the same wave rather than keeping dead green checks.
+- **Empirical Boundary Reachability**: Disclose which boundary regimes real tests
+  actually exercised (limits, rejections, fallbacks, recovery) and flag interior-only
+  green runs explicitly.
 - **No Silent Degradation**: Never weaken an invariant, widen a forbidden-edge
   allowlist, add an unbacked assumption/`SF`, or skip a failing `_Buggy.cfg` check
   without explicit user approval.
 - **Plain Evidence Summary**: Report exact counts (`DAG violations`, `SMT proved /
   vacuity-checked`, `TLC positive PASS + _Buggy kills + dead actions`, `Unbacked
-  assumptions`, `Drift items`, and residual unmodeled gaps) with clickable links to the
-  HTML report and source lines.
+  assumptions`, `Drift items`, and residual unmodeled gaps / empirical boundary coverage)
+  with clickable links to the HTML report and source lines.

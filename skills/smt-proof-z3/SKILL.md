@@ -41,18 +41,19 @@ Declare symbolic inputs, define both `old_fn` and `new_fn` (via `define-fun`), a
 #### C. Buffer / slice bounds safety
 Prove that for any valid header fields (`offset`, `len`, `cap`), `bvadd offset len` neither overflows (`bvuge (bvadd offset len) offset`) nor exceeds `cap`, and that every index accessed stays strictly `< cap`.
 
-#### D. State-machine guard completeness & transition accounting
-Encode state enum + guard predicates; prove:
+#### D. State-machine guard completeness & contract coherence
+Encode the implementation's exact state enum and guard predicates; prove:
 1. No reachable transition violates an invariant (`Inv(s) /\ Step(s, s') => Inv(s')`).
 2. Mutually exclusive branches never overlap (`not (guard_a /\ guard_b)`).
 3. Every valid input matches at least one defined transition when totality is required.
-4. **Single-charge event accounting**: a causal trigger/window consumed by a transition is invalidated on consumption so cascading steps from one episode cannot charge counters or penalties multiple times.
+4. **Idempotent trigger consumption**: once a causal trigger or event window is consumed by a transition, it is cleared or invalidated so repeated/cascading evaluations of the same episode cannot fire the effect more than once.
+5. **Two-sided guard precision (`NoPrematureTrigger`)**: for any irreversible, rejecting, or fallback transition, prove both post-action safety and that the exact implementation guard evaluates to `FALSE` whenever a strictly preferred non-destructive path remains valid.
+6. **Published-vs-enforced contract coherence (`Advertised(s) => Admissible(s)`)**: any capability, limit, or readiness value exported across a module boundary must imply that the corresponding request is accepted by the internal admission guard across all reachable states.
 
-#### E. Stability envelopes & progress under bounded disturbance (Little's Law)
-Applicable to any multi-mode, bounded-concurrency, or hysteretic system (admission control, load shedding, rate regulation, queue drainage) with concurrency bound $N$, mode demand rate $\lambda(m)$ (period $T_m = 1/\lambda(m)$), and service latency $W$:
-1. **Current-mode overload coverage**: prove exit/backpressure triggers activate at or before the current mode's Little's-Law stability limit $\lambda(m) \cdot W \le N$ ($W \le N \cdot T_m$), ruling out silent saturation blind spots.
-2. **Target-mode entry feasibility**: prove any transition from mode $m \to m'$ checks that current conditions satisfy a strict margin inside the *target* mode's stability envelope ($\lambda(m') \cdot W \le \alpha \cdot N$, $\alpha < 1$), preventing guaranteed immediate rejection/oscillation.
-3. **Recurrent-disturbance net progress**: for any accumulator or convergence timer facing at most $b$ bounded disturbance steps per $K$-step window, prove net window gain stays positive (`(K - b) * gain > b * penalty`) and reaches its threshold in bounded steps (catches hard-reset starvation that untimed fairness hides).
+#### E. Optional recipe: rate/capacity envelopes & recurrent-fault progress (queueing / rate-regulated systems only)
+When verifying a queueing, admission-control, or rate-regulated subsystem (skip for ordinary state machines or codecs):
+1. **Saturation & mode-entry margin**: prove backpressure/exit guards activate at or before the current regime's throughput-vs-capacity limit, and any transition into a higher-demand regime checks a strict feasibility margin against the target regime's limit.
+2. **Recurrent-fault net progress**: for bounded-window accumulators or recovery counters facing recurring faults, prove net window progress stays strictly positive so convergence completes in bounded steps rather than starving under periodic resets.
 
 ## Guardrails
 - Keep each proof small and modular (one invariant or equivalence per `prove_property` call) so Z3 solves in milliseconds instead of timing out.

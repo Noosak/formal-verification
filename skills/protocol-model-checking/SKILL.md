@@ -12,15 +12,16 @@ Use this skill when bugs hide in **interleavings, reordering, retries, or resour
 Best for: sliding-window transport, resource borrow/return ownership, producer/consumer handoffs, packet loss/duplication/reordering, reconnect/reset races, deadlock and liveness.
 
 ### Modeling discipline
-1. **Keep the state space tiny first.** Start with small constants (`MaxSlots = 2..3`, `WindowSize = 2`, `MaxSeq = 4`, `MaxRetransmits = 2`). Almost all protocol races manifest at `N = 2` or `N = 3`.
+1. **Keep the state space tiny first.** Start with small constants (`MaxItems = 2..3`, `WindowSize = 2`, `MaxSeq = 4`, `MaxRetransmits = 2`). Almost all protocol races manifest at `N = 2` or `N = 3`.
 2. **State crisp safety invariants (`INVARIANT`)**:
    - **TypeOK**: Every variable stays within its legal domain.
-   - **Ownership uniqueness**: No slot ID is simultaneously owned by two actors (e.g. TX queue, in-flight window, and free pool are pairwise disjoint, and their union equals `0..MaxSlots-1`).
+   - **Ownership uniqueness**: No resource ID is simultaneously owned by two actors (e.g. pending queue, in-flight window, and free set are pairwise disjoint, and their union equals `0..MaxItems-1`).
    - **No ghost/duplicate completion**: Every acknowledged/completed sequence number was actually sent and not yet retired.
-   - **Deadline monotonicity / no leak**: Cancelled or timed-out slots always return to the free pool.
-3. **Model hostile & recurrent-disturbance environments explicitly**: Non-deterministic loss, reorder, duplication, partial reset, arbitrary scheduling across concurrent actors/cores, and **bounded-rate recurrent disturbances** (at most $b$ disturbance steps per $K$ steps) so liveness exposes hard-reset starvation instead of passing vacuously under "disturbances eventually stop" weak fairness.
-4. **Check liveness (`PROPERTY`) & coupled non-interference**: Verify convergence with fairness (`WF_vars(Next)`, e.g. `<> (in_flight = {})` under bounded loss), and when multiple state machines share a queue or resource budget, assert non-interference so recovery/drain actions in one machine cannot trigger conflicting penalties or windup in another.
-5. **Run TLC**: Invoke `tlc` / `sany` from `PATH`, `java -cp "$TLA2TOOLS_JAR" tlc2.TLC`, or the portable zero-dependency runner `run_tlc.py` (auto-discovers Java + `tla2tools.jar` or `tlc` in `PATH`):
+   - **Deadline monotonicity / no leak**: Cancelled or timed-out entries always return to the free set.
+3. **Model dynamic lifecycles & reverse-enumerate unblock triggers**: Whenever participants, sessions, or resources can enter, exit, or reconfigure dynamically, model `Create/Open`, `Destroy/Close`, and `Reconfigure` interleaved with active/constrained states instead of freezing topology into static `Init`. Reverse-enumerate *all* source paths that create, mutate, enforce, or unblock a protected state so none bypass the model.
+4. **Model hostile/recurrent faults & verify cross-machine non-interference**: Explicitly model non-deterministic loss, reorder, duplication, partial reset, arbitrary scheduling across concurrent actors/cores, and recurrent faults so liveness under `WF_vars(Next)` cannot pass vacuously by assuming "faults eventually cease forever". When multiple state machines share mutable state or resource budgets, assert non-interference so transitions in one machine cannot break invariants or starve progress in another.
+5. **Hand off folded-out abstraction seams**: Explicitly assign intra-action details folded out of TLA+ (memory ordering, sub-object offsets, internal branch order) to `loom`, `CBMC`, or targeted unit tests so coarse-model safety closes cleanly down to implementation semantics.
+6. **Run TLC**: Invoke `tlc` / `sany` from `PATH`, `java -cp "$TLA2TOOLS_JAR" tlc2.TLC`, or the portable zero-dependency runner `run_tlc.py` (auto-discovers Java + `tla2tools.jar` or `tlc` in `PATH`):
    ```bash
    tlc -cleanup -workers auto -coverage 1 -config Spec.cfg Spec.tla
    ```
@@ -50,4 +51,4 @@ Best for: embedded C packet parsers, ring buffers, DMA/slot tables, and pointer 
 
 Never stop at "model passed" or "counterexample found":
 - If a **counterexample** is found -> reproduce it against the real code first, fix the root cause, re-run both the model/checker and the real regression test.
-- If **proved within bounds** -> explicitly report the exact bounds (`MaxSlots`, `unwind`, memory model) and any unmodeled external boundaries.
+- If **proved within bounds** -> explicitly report the exact bounds (`MaxItems`, `unwind`, memory model), lower-level handoffs for folded-out seams, and any unmodeled external boundaries.

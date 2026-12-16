@@ -12,8 +12,9 @@ checker (AST/import scanner, build-graph validator, or CI script):
 
 1. **Layer Ordering**: Assign each module/package an integer rank (`L0` leaf → `LN`
    top). Reject any production import `src -> dst` where `rank(src) < rank(dst)`.
-2. **Intra-Layer Micro-Tiers**: Within a large layer, enforce `Y2 -> Y1 -> Y0` so
-   internal orchestration never forms cycles with internal primitives.
+2. **Intra-Layer Sub-Tiers**: Within a large layer, enforce strict intra-layer sub-tiers
+   (e.g., orchestration -> primitive) so internal orchestration never forms cycles with
+   internal primitives.
 3. **Sibling Family Disjointness (`A ⊥ B`)**: List mutually independent peer families
    (e.g., `adapter_a`, `adapter_b`, `frontend_x`, `frontend_y`) and reject any direct
    import between distinct families.
@@ -117,6 +118,7 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Boundary in Real Code | Modeling Rule |
 | :--- | :--- |
 | Lock release / re-acquire, or non-CAS `read -> check -> write` | **MUST split** into separate TLA+ actions exposing intermediate state (catches TOCTOU). |
+| Concurrent multi-field publication (update local field(s), then publish shared flag/counter) | **MUST split** across local writes vs. shared publication, or explicitly hand off to a memory-ordering / concurrency verifier (`loom`/CBMC). |
 | Async `await`, queue push/pop, RPC/packet send/receive, callback registration vs. firing | **MUST split** submit and completion into distinct actions. |
 | State persistence vs. external notification / reply | **MUST split** so crash/restart can occur in between. |
 | Timeout, cancellation, error return, reset/reconfig | **MUST model** on equal footing with the happy path. |
@@ -129,19 +131,23 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Concurrency race / mutual exclusion / lock ordering | `>= 2` concurrent actors/requesters | `1` actor cannot exhibit a race. |
 | ABA / stale token / delayed callback re-entry | `>= 3` epochs/generations (or full `A -> B -> A` cycle) | `2` states often cannot separate fresh vs. recycled tokens. |
 | Capacity / queue / sliding window / eviction | Capacity `C >= 2` and total requests `>= C + 1` | Forces saturation, backpressure, wrap, or eviction paths. |
+| Dynamic lifecycle topology (participants / sessions / resources) | `Create/Open`, `Destroy/Close`, `Reconfigure` interleaved with active/constrained states | Freezing dynamic topology into static `Init` hides entry/exit races and bypass paths. |
 | Fixed-width arithmetic / wrap / overflow (Z3) | Exact `QF_BV` bit-width & signedness | Never substitute unbounded `Int` for machine integers. |
 
-### 4.3 Assumption Ledger Template
+### 4.3 Assumption Ledger & Lower-Level Handoff Template
 
-Every excluded external fault, atomicity claim, or fairness premise (`WF`/`SF`) must be
-explicitly logged and backed by code or a runtime/hardware contract:
+Every excluded external fault, atomicity claim, fairness premise (`WF`/`SF`), external
+environment axiom, or folded-out sub-state detail must be explicitly logged, backed by
+code or a runtime/hardware contract, and assigned a concrete lower-level verifier handoff
+whenever the coarse model abstracts away implementation mechanics:
 
-| ID | Model | Category | Assumption Statement | Code / Contract Evidence | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `A1` | `SessionLifecycle` | `environment` | Single-writer loop preserves FIFO enqueue order. | `src/core/loop.rs:88..112` | `backed` |
-| `A2` | `SessionLifecycle` | `atomicity` | Slot claim + generation bump execute under one mutex. | `src/core/slot.rs:40..62` | `backed` |
-| `A3` | `SessionLifecycle` | `fairness` | Ready worker tasks eventually receive CPU time (`WF`). | Runtime scheduler contract | `contract` |
-| `A4` | `SessionLifecycle` | `environment` | Peer never sends duplicate completion notices. | *(missing)* | `unbacked` |
+| ID | Model | Category | Assumption / Folded-Out Detail | Code / Contract Evidence | Lower-Level Handoff | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `A1` | `SessionLifecycle` | `environment` | Single-writer loop preserves FIFO enqueue order. | `src/core/loop.rs:88..112` | `N/A` (single-threaded contract) | `backed` |
+| `A2` | `SessionLifecycle` | `atomicity` | Claim + generation bump publish under one mutex (intra-object offsets & memory ordering folded out). | `src/core/slot.rs:40..62` | `Acquire/Release audit` + `loom` test | `backed` |
+| `A3` | `SessionLifecycle` | `fairness` | Ready worker tasks eventually receive CPU time (`WF`). | Runtime scheduler contract | `N/A` (runtime contract) | `contract` |
+| `A4` | `SessionLifecycle` | `abstraction` | Internal validation branches folded into coarse `Reject` step. | `src/gateway/validate.rs:14..48` | Targeted boundary `unit test` | `backed` |
+| `A5` | `SessionLifecycle` | `environment` | Peer never sends duplicate completion notices. | *(missing)* | *(missing)* | `unbacked` |
 
 Status values:
 - `backed`: Verified directly by a `file:line` mechanism in the audited codebase.
@@ -149,17 +155,23 @@ Status values:
 - `unbacked`: No verified mechanism yet (treated as a reviewable blind spot).
 - `drift`: Referenced code changed and the assumption must be re-audited.
 
-### 4.4 Action-to-Code Traceability Mapping Template
+### 4.4 Bidirectional Traceability Mapping Template (`model ↔ code`)
 
-Bind every TLA+ action (and key state variable) to its implementing code span so
-refactors that alter locking or async boundaries immediately surface as `drift`:
+Verify traceability in **both directions**:
+- **Forward (`model -> code`)**: Bind every TLA+ action (and key state variable) to its
+  implementing code span so refactors altering locking or async boundaries immediately
+  surface as `drift`.
+- **Reverse (`code -> model`)**: Enumerate *all* production call sites that create,
+  mutate, enforce, or unblock a protected invariant or blocked state (including lifecycle
+  open/close/reconfigure, error/timeout recovery, and administrative reset paths) and
+  confirm each maps to a modeled transition or an explicitly justified exemption.
 
-| Model | TLA+ Action | Source Span | Atomicity / Split Note | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| `SessionLifecycle` | `Acquire` | `src/core/slot.rs:40..62` | Single mutex critical section; split before async send. | `ok` |
-| `SessionLifecycle` | `CompleteCallback` | `src/gateway/cb.rs:19..54` | Async callback arrives without holding acquire lock. | `ok` |
+| Model | TLA+ Action | Source Span | Atomicity / Split Note | Reverse Entry Audit | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `SessionLifecycle` | `Acquire` | `src/core/slot.rs:40..62` | Single mutex critical section; split before async send. | Sole claim site checked via symbol refs | `ok` |
+| `SessionLifecycle` | `CompleteCallback` | `src/gateway/cb.rs:19..54` | Async callback arrives without holding acquire lock. | All completion & timeout unblock sites mapped | `ok` |
 
-### 4.5 Four-Way Fidelity Calibration & Red-Flag Veto Checklist
+### 4.5 Five-Way Fidelity Calibration & Red-Flag Veto Checklist
 
 Before accepting a green proof:
 1. **Reachability Witness**: Run `-coverage 1` (zero 0-hit actions) AND verify core
@@ -170,17 +182,27 @@ Before accepting a green proof:
    - Impossible step in real code → model is **under-constrained** (tighten with real mechanism).
    - Known real bug class not reproduced when its guard is disabled → model is
      **over-constrained** (split actions or make environment more hostile).
-3. **Traceability & Drift Check**: Confirm every Z3 constant anchor, Assumption Ledger
-   evidence pointer, and TLA+ Action-to-Code span matches the current tree.
-4. **Trace Conformance (Optional for Critical State Machines)**: Replay key TLC traces
+3. **Bidirectional Exhaustiveness & Drift Check (`model ↔ code`)**: Confirm every Z3
+   constant anchor, Assumption Ledger evidence pointer (plus lower-level handoff), and
+   TLA+ Action-to-Code span matches the current tree — AND reverse-enumerate all
+   production create/mutate/enforce/unblock call sites so none bypass the model.
+4. **Two-Sided Guard & Contract Coherence**: Confirm modeled guards match exact
+   implementation boolean predicates; for irreversible, rejecting, or fallback
+   transitions prove both post-action safety and `NoPrematureTrigger` (with a paired
+   `_Buggy` mutation); and verify `Advertised(s) => Admissible(s)` for exported queries.
+5. **Trace Conformance (Optional for Critical State Machines)**: Replay key TLC traces
    as deterministic unit tests against the real implementation.
 
 **Immediate Veto Red Flags (Reject & Remodel):**
 - Model was written around the bugfix rather than the original concurrent interaction.
-- One atomic action spans a lock release, I/O hop, or async boundary.
+- One atomic action spans a lock release, multi-field publication boundary, I/O hop, or async boundary.
 - Only `TypeOK` or tautological invariants are checked.
 - `SF` or ad-hoc guards were added solely to silence a counterexample without code/contract backing.
 - Toy bounds (`Actors = 1`, `Capacity = 1`, or unbounded `Int` for machine bit-vectors).
+- Dynamic participants or resources are frozen into static `Init` instead of modeling interleaved lifecycle transitions (`Create/Open`, `Destroy/Close`, `Reconfigure`).
+- Reverse code entry paths (create/mutate/enforce/unblock sites) were not enumerated against the model.
+- Destructive, rejecting, or fallback guards only prove post-action safety without `NoPrematureTrigger`.
+- Folded-out sub-state details lack an explicit lower-level verifier handoff.
 
 ---
 
@@ -203,7 +225,7 @@ Before accepting a green proof:
       "id": "api_gateway",
       "label": "API Gateway",
       "layer": "L3",
-      "sublayer": "Y1",
+      "sublayer": "orchestration",
       "repo": "service-a",
       "status": "partial",
       "paths": ["src/gateway/"],
@@ -218,7 +240,7 @@ Before accepting a green proof:
       "id": "state_core",
       "label": "Core State Engine",
       "layer": "L1",
-      "sublayer": "Y0",
+      "sublayer": "primitive",
       "repo": "service-a",
       "status": "verified",
       "paths": ["src/core/"],
@@ -243,6 +265,7 @@ Before accepting a green proof:
       "category": "environment",
       "statement": "Single-writer event loop preserves FIFO enqueue ordering.",
       "evidence": "src/core/loop.rs:88..112",
+      "handoff": "N/A (single-threaded contract)",
       "status": "backed"
     },
     {
@@ -251,6 +274,7 @@ Before accepting a green proof:
       "category": "fairness",
       "statement": "Ready worker tasks eventually execute (WF).",
       "evidence": "Runtime scheduler contract",
+      "handoff": "N/A (runtime contract)",
       "status": "contract"
     }
   ],
@@ -338,7 +362,8 @@ Before accepting a green proof:
   a non-empty `sat_witness`, and at least one non-empty `file:line` anchor.
 - **TLA+ Fidelity**: Every TLA+ model requires `status: "PASS"`, `distinct_states > 1`,
   `coverage_checked: true` with zero `dead_actions`, at least one non-`TypeOK` safety
-  invariant, backed/contract `assumptions` (zero `unbacked`/`drift`), complete
+  invariant, backed/contract `assumptions` (zero `unbacked`/`drift`; optional `handoff`
+  metadata is backward-compatible with `render_audit_report.py`), complete
   `action_anchors` (`file` + `atomicity_note`, zero `drift`), reachable
   `reachability_witnesses`, and paired `_Buggy` mutation(s) where
   `actual_invariant == expected_invariant`, a counterexample trace is attached, and
