@@ -25,7 +25,7 @@ anti-drift anchoring, mutation falsification, and visual review output**.
 
 - **Mode A — Pre-Code Design Boundary Gate (Before Implementation)**: Run when abstracting a new subsystem, evolving a cross-boundary contract, or planning a cross-layer refactor. Verify proposed layer topology, boundary/admission invariants (Z3), and abstract concurrency/lifecycle models (TLA+ with `_Buggy.cfg`) against the design spec / ADR *before* writing code, paired with minimal empirical checks for any quantitative assumptions.
 - **Mode B — Post-Implementation Audit Gate**: Run when the user explicitly requests an architecture/boundary audit or visual verification report, after major cross-layer refactors, or when establishing/updating formal boundary gates anchored to exact `file:line` spans.
-- **Skip** for routine single-file edits, trivial bug fixes, documentation tweaks, or local changes that do not cross module/layer boundaries or alter verified invariants.
+- **Skip** for routine single-file edits, trivial bug fixes, documentation tweaks, local changes that do not cross module/layer boundaries or alter verified invariants, and isolated research spikes / sandbox prototypes (which only require lightweight anti-self-deception parity and train/eval isolation checks until promoted to committed modules).
 
 ---
 
@@ -47,9 +47,9 @@ Turn architectural boundaries into executable, zero-violation checks rather than
 
 ## 2. Pillar 2 — Invariant, Bounds & Contract Gate (Z3 SMT)
 
-For arithmetic, layout, encoding, and contract invariants that span architectural boundaries — bounds/wrap-around, contract-vs-enforcement coherence (`Advertised(s) => Admissible(s)`), multi-regime capability and alignment coherence (quantifying over all valid/negotiated runtime granularities rather than hardcoding one default), necessary-and-sufficient guard exactness (post-action invariant safety AND triggering only when required, never prematurely or unconditionally), idempotent trigger consumption, mutual exclusion/conflict matrices, single-source formula consolidation, and codec/refactor equivalence:
+For arithmetic, layout, encoding, and contract invariants that span architectural boundaries — bounds/wrap-around, contract-vs-enforcement coherence (`Advertised(s) => Admissible(s)`), multi-regime capability and alignment coherence (quantifying over all valid/negotiated runtime granularities rather than hardcoding one default), necessary-and-sufficient guard exactness (post-action invariant safety AND triggering only when required, never prematurely or unconditionally), hysteresis separation (`enter` vs. `exit` disjoint across jitter) and cascading retry-budget amplification bounds for layered feedback/retry contracts, idempotent trigger consumption, mutual exclusion/conflict matrices, single-source formula consolidation, and codec/refactor equivalence:
 
-1. **Exact Machine & Multi-Regime Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the implementation's actual integer widths and signedness, and parameterize proofs across the full valid range of negotiated runtime granularities (block, packet, page, or word sizes) rather than verifying a single compile-time default.
+1. **Exact Machine & Multi-Regime Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the implementation's actual integer widths and signedness, and parameterize proofs across the full valid range of negotiated runtime granularities (block, packet, page, or word sizes) rather than verifying a single compile-time default. Hand off floating-point (`IEEE-754`), quantized, SIMD, and accelerator kernel semantics outside `QF_BV` integer coverage to deterministic cross-backend reference parity and `NaN`/`Inf`/subnormal poison tests.
 2. **Mandatory Non-Vacuity & Polarity Audit**: Always run with `check_vacuity=True` (verify assumptions are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is `UNSAT`), and explicitly audit implication polarity and non-tautology (`A => B` vs `B => A`). Use `prove_batch` when verifying multiple independent boundary lemmas in one round-trip.
 3. **Executable Source-Constant Extraction & Anti-Drift Anchoring**: In **Mode A (Pre-Code)**, anchor every constant, bound, and boundary contract to its design spec / ADR section; in **Mode B (Post-Implementation)**, verification scripts MUST parse constants, bit-widths, enum bounds, and guard thresholds directly from real source code (failing on `DRIFT`) rather than duplicating hand-copied literals, cite exact `file:line` spans, and verify cross-boundary contracts via shared artifacts/fixtures rather than symmetric mocks.
 
@@ -107,7 +107,10 @@ while constructing and reviewing any SMT or TLA+ model:
    external environment axiom, and **folded-out sub-state detail** in an explicit
    **Assumption Ledger** anchored to `file:line` or an external contract, and require an
    explicit **Lower-Level Verifier Handoff** (memory-ordering audit, `loom`/CBMC,
-   sanitizer, or targeted test) for every detail abstracted away by the coarse model.
+   sanitizer, cross-backend floating-point/quantized/accelerator kernel parity + poison tests,
+   durable torn-write / atomic-commit crash-consistency verification, or targeted test) for every
+   detail abstracted away by the coarse model (whenever numerical compute is modeled as exact
+   or storage persistence as an atomic write).
    Never add `SF` to external or fallible actions just to make liveness pass; unbacked
    assumptions or unhanded-off abstraction seams count as reviewable blind spots.
 3. **Small-Scope Minimums & Full Lifecycle**: Never use toy bounds that make the bug
