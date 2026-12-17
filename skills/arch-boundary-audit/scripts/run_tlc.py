@@ -28,11 +28,13 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -173,6 +175,215 @@ def _parse_mutation_spec(raw: str) -> tuple[Path, str, str]:
     return Path(parts[0].strip()), parts[1].strip(), parts[2].strip()
 
 
+_TLA_TOP_DECL_RE = re.compile(
+    r"^(?:EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|ASSUMPTION|AXIOM|THEOREM|"
+    r"LEMMA|PROPOSITION|COROLLARY|RECURSIVE|INSTANCE|LOCAL\s+INSTANCE)\b|^-{4,}|^={4,}"
+)
+_TLA_RESERVED_WORDS = {
+    "THEOREM", "LEMMA", "PROPOSITION", "COROLLARY", "ASSUME", "ASSUMPTION", "AXIOM",
+    "LET", "IN", "IF", "THEN", "ELSE", "CASE", "OTHER", "CHOOSE", "EXCEPT",
+    "ENABLED", "UNCHANGED", "SUBSET", "UNION", "DOMAIN", "WITH", "RECURSIVE",
+    "INSTANCE", "LOCAL", "EXTENDS", "CONSTANT", "CONSTANTS", "VARIABLE", "VARIABLES",
+}
+_CFG_ROOT_DIRECTIVES = {
+    "SPECIFICATION", "NEXT", "INIT", "INVARIANT", "INVARIANTS", "PROPERTY",
+    "PROPERTIES", "SYMMETRY", "VIEW", "CONSTRAINT", "CONSTRAINTS",
+    "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "POSTCONDITION", "ALIAS",
+}
+_CFG_OTHER_DIRECTIVES = {"CONSTANT", "CONSTANTS", "CHECK_DEADLOCK"}
+_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+_ACTION_TRANSITION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*'|\bUNCHANGED\b")
+
+
+def _strip_tla_comments_and_strings(text: str, strip_strings: bool = True) -> str:
+    """Strip TLA+ nested (* ... *) comments, \\* line comments, and string literals."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    block_depth = 0
+    in_string = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                out.append("\n" if ch == "\n" else (" " if strip_strings else ch))
+                out.append("\n" if nxt == "\n" else (" " if strip_strings else nxt))
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+                out.append(" " if strip_strings else '"')
+                i += 1
+                continue
+            out.append("\n" if ch == "\n" else (" " if strip_strings else ch))
+            i += 1
+            continue
+
+        if block_depth > 0:
+            if ch == "(" and nxt == "*":
+                block_depth += 1
+                out.extend((" ", " "))
+                i += 2
+                continue
+            if ch == "*" and nxt == ")":
+                block_depth -= 1
+                out.extend((" ", " "))
+                i += 2
+                continue
+            out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+
+        if ch == "(" and nxt == "*":
+            block_depth = 1
+            out.extend((" ", " "))
+            i += 2
+            continue
+        if ch == "\\" and nxt == "*":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(" " if strip_strings else '"')
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_tla_module_body(cleaned: str) -> str:
+    lines = cleaned.splitlines()
+    start_idx = 0
+    end_idx = len(lines)
+    for idx, line in enumerate(lines):
+        if re.match(r"^-{4,}\s*MODULE\s+[A-Za-z_][A-Za-z0-9_]*\s*-{4,}", line):
+            start_idx = idx + 1
+            break
+    for idx in range(start_idx, len(lines)):
+        if re.match(r"^={4,}\s*$", lines[idx]):
+            end_idx = idx
+            break
+    return "\n".join(lines[start_idx:end_idx])
+
+
+def _match_top_level_op(line: str) -> tuple[str, str] | None:
+    """Match column-0 `Op(...) == body` / `LOCAL Op(...) == body` definitions."""
+    if not line or line[0].isspace() or _TLA_TOP_DECL_RE.match(line):
+        return None
+    m = re.match(r"^(?:LOCAL\s+)?([A-Za-z_][A-Za-z0-9_]*)(.*)$", line)
+    if not m:
+        return None
+    name = m.group(1)
+    if name in _TLA_RESERVED_WORDS:
+        return None
+    rest = m.group(2).lstrip()
+    if rest.startswith("(") or rest.startswith("["):
+        open_ch = rest[0]
+        close_ch = ")" if open_ch == "(" else "]"
+        depth = 0
+        pos = 0
+        while pos < len(rest):
+            if rest[pos] == open_ch:
+                depth += 1
+            elif rest[pos] == close_ch:
+                depth -= 1
+                if depth == 0:
+                    pos += 1
+                    break
+            pos += 1
+        if depth != 0:
+            return None
+        rest = rest[pos:].lstrip()
+    if not rest.startswith("==") or rest.startswith("==="):
+        return None
+    return name, rest[2:]
+
+
+def _parse_tla_top_level_ops(spec_text: str) -> dict[str, str]:
+    cleaned = _strip_tla_comments_and_strings(spec_text, strip_strings=True)
+    body_text = _extract_tla_module_body(cleaned)
+    ops: dict[str, list[str]] = {}
+    current_op: str | None = None
+    for line in body_text.splitlines():
+        if line and not line[0].isspace():
+            if _TLA_TOP_DECL_RE.match(line):
+                current_op = None
+                continue
+            matched = _match_top_level_op(line)
+            if matched:
+                op_name, tail = matched
+                current_op = op_name
+                ops[op_name] = [tail]
+                continue
+        if current_op is not None:
+            ops[current_op].append(line)
+    return {name: "\n".join(parts) for name, parts in ops.items()}
+
+
+def _parse_cfg_roots(cfg_text: str) -> set[str]:
+    cleaned = _strip_tla_comments_and_strings(cfg_text, strip_strings=True)
+    roots: set[str] = set()
+    mode = "none"
+    for line in cleaned.splitlines():
+        tokens = re.findall(r"<-|=|[A-Za-z_][A-Za-z0-9_]*", line)
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            upper = tok.upper()
+            if upper in _CFG_ROOT_DIRECTIVES:
+                mode = "root"
+                idx += 1
+                continue
+            if upper in _CFG_OTHER_DIRECTIVES:
+                mode = "const" if upper.startswith("CONSTANT") else "other"
+                idx += 1
+                continue
+            if mode == "root" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tok):
+                roots.add(tok)
+            elif mode == "const" and tok == "<-" and idx + 1 < len(tokens):
+                rhs = tokens[idx + 1]
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", rhs):
+                    roots.add(rhs)
+                idx += 2
+                continue
+            idx += 1
+    return roots
+
+
+def find_unreferenced_tla_actions(spec_text: str, cfg_text: str) -> list[str]:
+    """Return top-level TLA+ action operators unreachable from Spec/Next/.cfg roots."""
+    ops = _parse_tla_top_level_ops(spec_text)
+    if not ops:
+        return []
+    cfg_roots = _parse_cfg_roots(cfg_text)
+    reachable: set[str] = set()
+    queue: deque[str] = deque()
+    for root in cfg_roots:
+        if root in ops and root not in reachable:
+            reachable.add(root)
+            queue.append(root)
+    while queue:
+        cur = queue.popleft()
+        for tok in _IDENT_RE.findall(ops[cur]):
+            if tok in ops and tok not in reachable:
+                reachable.add(tok)
+                queue.append(tok)
+            elif tok.startswith(("WF_", "SF_")):
+                sub = tok[3:]
+                if sub in ops and sub not in reachable:
+                    reachable.add(sub)
+                    queue.append(sub)
+    return [
+        op_name
+        for op_name, op_body in ops.items()
+        if op_name not in reachable and _ACTION_TRANSITION_RE.search(op_body)
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run SANY + TLC (+coverage) + parallel _Buggy mutations natively."
@@ -200,6 +411,11 @@ def main() -> int:
     parser.add_argument("--max-parallel", type=int, default=4, help="Parallel _Buggy mutation workers")
     parser.add_argument("--heap-mb", type=int, default=0, help="Optional JVM -Xmx in MiB (0 = JVM default)")
     parser.add_argument("--skip-coverage", action="store_true", help="Omit -coverage 1 on positive run")
+    parser.add_argument(
+        "--allow-unused-ops",
+        action="store_true",
+        help="Do not fail when unreferenced TLA+ action operators are omitted from Next/Spec",
+    )
     parser.add_argument("--redact-prefix", action="append", default=[], help="Strip local path prefix(es)")
     parser.add_argument("--output", help="Write tla_models[] JSON entry (or merged bundle) to path")
     parser.add_argument("--merge-into", help="Upsert result into existing audit-bundle.json")
@@ -231,6 +447,25 @@ def main() -> int:
         print(f"ERROR: SANY syntax check failed for {spec_path.name} (exit {rc_sany})", file=sys.stderr)
         return 2
 
+    # 1b. Static unreferenced TLA+ action operator check
+    unused_actions = find_unreferenced_tla_actions(
+        spec_path.read_text(encoding="utf-8", errors="replace"),
+        cfg_path.read_text(encoding="utf-8", errors="replace"),
+    )
+    if unused_actions and not args.allow_unused_ops:
+        print(
+            "ERROR: Unreferenced TLA+ action operator(s) omitted from Next/Spec: "
+            + ", ".join(unused_actions),
+            file=sys.stderr,
+        )
+        return 2
+    if unused_actions:
+        print(
+            "WARNING: Unreferenced TLA+ action operator(s) allowed via --allow-unused-ops: "
+            + ", ".join(unused_actions),
+            file=sys.stderr,
+        )
+
     # 2. Positive exhaustive TLC run
     with tempfile.TemporaryDirectory(prefix=f"tlc-pos-{model_id}-") as tmp_meta:
         pos_args = [
@@ -251,6 +486,7 @@ def main() -> int:
     entry["invariants"] = list(args.invariant)
     entry["liveness"] = list(args.liveness)
     entry["nodes"] = list(args.node)
+    entry["unused_actions"] = unused_actions
     entry["mutations"] = []
 
     gate_ok = rc_pos == 0 and entry["status"] == "PASS" and not entry["dead_actions"]

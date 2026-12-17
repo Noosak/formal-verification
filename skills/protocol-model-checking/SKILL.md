@@ -18,14 +18,14 @@ Best for: sliding-window transport, resource borrow/return ownership, producer/c
    - **Ownership uniqueness**: No resource ID is simultaneously owned by two actors (e.g. pending queue, in-flight window, and free set are pairwise disjoint, and their union equals `0..MaxItems-1`).
    - **No ghost/duplicate completion**: Every acknowledged/completed sequence number was actually sent and not yet retired.
    - **Deadline monotonicity / no leak**: Cancelled or timed-out entries always return to the free set.
-3. **Model dynamic lifecycles & reverse-enumerate unblock triggers**: Whenever participants, sessions, or resources can enter, exit, or reconfigure dynamically, model `Create/Open`, `Destroy/Close`, and `Reconfigure` interleaved with active/constrained states instead of freezing topology into static `Init`. Reverse-enumerate *all* source paths that create, mutate, enforce, or unblock a protected state so none bypass the model.
-4. **Model hostile/recurrent faults & verify cross-machine non-interference**: Explicitly model non-deterministic loss, reorder, duplication, partial reset, arbitrary scheduling across concurrent actors/cores, and recurrent faults so liveness under `WF_vars(Next)` cannot pass vacuously by assuming "faults eventually cease forever". When multiple state machines share mutable state or resource budgets, assert non-interference so transitions in one machine cannot break invariants or starve progress in another.
-5. **Hand off folded-out abstraction seams**: Explicitly assign intra-action details folded out of TLA+ (memory ordering, sub-object offsets, internal branch order) to `loom`, `CBMC`, or targeted unit tests so coarse-model safety closes cleanly down to implementation semantics.
-6. **Run TLC**: Invoke `tlc` / `sany` from `PATH`, `java -cp "$TLA2TOOLS_JAR" tlc2.TLC`, or the portable zero-dependency runner `run_tlc.py` (auto-discovers Java + `tla2tools.jar` or `tlc` in `PATH`):
+3. **Model dynamic lifecycles, topology & outer-entry paths**: Model dynamic lifecycle transitions (admission, recovery, teardown, reconfiguration) interleaved with constrained states — and reverse-enumerate all production paths touching a protected state so none bypass the model. Match concurrency boundaries to actual serialization domains (blocking inside a shared serial executor/lock stalls sibling progress), and route transitions through outermost entries/wrappers rather than inner shortcuts.
+4. **Model hostile/recurrent faults & non-interference**: Explicitly model loss, reorder, duplication, partial failure on completion-dependent state resets, arbitrary scheduling across independent domains, and recurrent faults so liveness under `WF_vars(Next)` is non-vacuous. Assert non-interference whenever state machines share mutable state or budgets.
+5. **Verify `1:1` anti-flag-echo mutations & hand off seams**: Pair every `Enable*`/`Fix*` toggle `1:1` with a `*_Buggy*.cfg` mutation that disables the real guard and fails naturally (never Flag-Echo `IF guard THEN safe ELSE bad' = TRUE`), and hand off folded-out details (memory ordering, offsets, branch order) to `loom`, `CBMC`, or targeted unit tests.
+6. **Run TLC + static unreferenced-action gate**: Run `run_tlc.py` (enforces zero unreferenced `.tla` action operators omitted from `Spec`/`Next`, `-coverage 1`, and parallel `_Buggy` kills) or `tlc`:
    ```bash
    tlc -cleanup -workers auto -coverage 1 -config Spec.cfg Spec.tla
    ```
-   When TLC prints a counterexample trace, extract the minimal step sequence and write a deterministic unit test reproducing that exact interleaving in the real codebase.
+   Turn every TLC counterexample trace into a deterministic unit test in the real codebase.
 
 ## 2. Rust code-level verification (`kani`, `loom`, `proptest`)
 

@@ -37,18 +37,20 @@ Turn architectural boundaries into executable, zero-violation checks rather than
 2. **Sibling Mutual Exclusion (`A ⊥ B`)**: Independent peer families (e.g., pluggable adapters, domain modules, or protocol frontends) must have zero cross-family imports.
 3. **Core Purity & Zero-Leakage Contracts**: Lower and core layers must never import upper-layer presentation semantics, concrete external adapters, or deployment-specific glue; conversely, upper/protocol layers must never absorb internal resource-partitioning details or concrete dependency state machines. Shared arbitration/coordination layers operate on opaque tokens rather than naming concrete upper-layer roles.
 4. **Workload, Ownership & Execution-Plane Orthogonality**: Separate workloads with incompatible access or ordering semantics; ensure multiple policies or state machines reacting to shared state have non-conflicting ownership; keep latency-critical execution paths free of blocking I/O or synchronous external RPCs; and never deform an adjacent layer to mask a limiter owned by another layer.
-5. **Artifact / Build Hygiene (When Applicable)**: If the project defines distinct build profiles, feature gates, or restricted artifacts (e.g., stripped/sandbox/release builds), assert forbidden symbols or packages are absent from the built artifact.
-6. **Global Acyclicity Proof**: For complex multi-module or multi-repo graphs, verify global topological acyclicity via a deterministic DAG script and/or Z3 ordering proof (`order(u) > order(v)` for every directed dependency `u → v`).
+5. **Execution-Context Compatibility**: Calls crossing concurrency, interrupt, blocking, or thread-affinity boundaries must respect callee context constraints (never invoke blocking, lock-acquiring, or non-reentrant callees from incompatible contexts).
+6. **Wrapper & Variant Exhaustiveness**: Delegation wrappers/adapters cannot silently drop defaulted methods or invariants; capability/variant switches must cover all variants exhaustively without silent bypasses.
+7. **Artifact / Build Hygiene (When Applicable)**: If the project defines distinct build profiles, feature gates, or restricted artifacts (e.g., stripped/sandbox/release builds), assert forbidden symbols or packages are absent from the built artifact.
+8. **Global Acyclicity Proof**: For complex multi-module or multi-repo graphs, verify global topological acyclicity via a deterministic DAG script and/or Z3 ordering proof (`order(u) > order(v)` for every directed dependency `u → v`).
 
 ---
 
 ## 2. Pillar 2 — Invariant, Bounds & Contract Gate (Z3 SMT)
 
-For arithmetic, layout, encoding, and contract invariants that span architectural boundaries — bounds/wrap-around, contract-vs-enforcement coherence (`Advertised(s) => Admissible(s)`), two-sided transition guard precision (`NoPrematureTrigger` and idempotent trigger consumption), mutual exclusion/conflict matrices, and codec/refactor equivalence:
+For arithmetic, layout, encoding, and contract invariants that span architectural boundaries — bounds/wrap-around, contract-vs-enforcement coherence (`Advertised(s) => Admissible(s)`), necessary-and-sufficient guard exactness (post-action invariant safety AND triggering only when required, never prematurely or unconditionally), idempotent trigger consumption, mutual exclusion/conflict matrices, and codec/refactor equivalence:
 
 1. **Exact Machine Semantics**: Encode fixed-width bit-vectors (`QF_BV`) matching the implementation's actual integer widths and signedness.
-2. **Mandatory Non-Vacuity**: Always run with `check_vacuity=True` (verify assumptions are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is `UNSAT`). Use `prove_batch` when verifying multiple independent boundary lemmas in one round-trip.
-3. **Anti-Drift Anchoring**: In **Mode A (Pre-Code)**, anchor every constant, bound, and boundary contract to its design spec / ADR section; in **Mode B (Post-Implementation)**, every proved constant, struct size, enum bound, or guard threshold MUST cite exact `file:line` anchors in the real source code. If a refactor changes an anchored constant, enum, or predicate, flag `DRIFT` until the proof is re-verified.
+2. **Mandatory Non-Vacuity & Polarity Audit**: Always run with `check_vacuity=True` (verify assumptions are `SAT` with a concrete `vacuity_witness` before proving `(not property)` is `UNSAT`), and explicitly audit implication polarity and non-tautology (`A => B` vs `B => A`). Use `prove_batch` when verifying multiple independent boundary lemmas in one round-trip.
+3. **Executable Source-Constant Extraction & Anti-Drift Anchoring**: In **Mode A (Pre-Code)**, anchor every constant, bound, and boundary contract to its design spec / ADR section; in **Mode B (Post-Implementation)**, verification scripts MUST parse constants, bit-widths, enum bounds, and guard thresholds directly from real source code (failing on `DRIFT`) rather than duplicating hand-copied literals, cite exact `file:line` spans, and verify cross-boundary contracts via shared artifacts/fixtures rather than symmetric mocks.
 
 ---
 
@@ -61,17 +63,20 @@ reconfiguration/teardown liveness):
 1. **Exhaustive Safety + Liveness**: Check crisp safety invariants (`TypeOK`, disjoint
    ownership, conservation, no stale-generation corruption) and fairness-guarded
    liveness (`<>` convergence / no permanent starvation or deadlock).
-2. **Mandatory Paired Mutation Falsification (`*_Buggy.cfg`)**:
-   - Every critical TLA+ spec MUST include a boolean defense switch (e.g.,
-     `EnableDefenseGuard`) with two configs:
-     - `Spec.cfg` (`EnableDefenseGuard = TRUE`) → **MUST PASS** exhaustively.
-     - `Spec_Buggy.cfg` (`EnableDefenseGuard = FALSE`) → **MUST FAIL** on the exact
-       target invariant.
-   - A positive `PASS` without a verified `_Buggy.cfg` kill is considered incomplete
-     against vacuity.
-3. **Action Coverage Audit**: Run TLC with `-coverage 1` (or equivalent) and inspect
-   action hit counts. Any action hit `0` times indicates an overly tight guard or dead
-   branch and MUST be investigated.
+2. **Mandatory 1:1 Paired Mutation Falsification (`*_Buggy.cfg`) & Anti-Flag-Echo**:
+   - Every critical TLA+ spec MUST include boolean defense switches (`Enable*` / `Fix*`),
+     and **every** defensive switch MUST have a dedicated `*_Buggy*.cfg` mutation
+     (`1:1` toggle coverage):
+     - `Spec.cfg` (`Enable* = TRUE`) → **MUST PASS** exhaustively.
+     - `Spec_Buggy*.cfg` (`Enable* = FALSE`) → **MUST FAIL** on the exact target invariant.
+   - **Ban Flag-Echo Mutations**: Never write mutations as `IF guard THEN safe ELSE bad' = TRUE`;
+     a mutation must only disable the real guard and fail via natural state-space execution.
+   - A positive `PASS` without verified `1:1` `_Buggy*.cfg` kills is incomplete against vacuity.
+3. **Unreferenced-Action, Coverage & Caller Audit**: Run `run_tlc.py` (enforces the static
+   unreferenced-action check: every action operator defined in `.tla` must be reachable from
+   `Spec`/`Next`) and TLC `-coverage 1` (zero `0`-hit actions). In code, verify `>= 1` real
+   non-test production caller for every defended hook and confirm no pre-use self-clobbering
+   flag overwrite.
 
 ---
 
@@ -81,13 +86,18 @@ A green solver run proves nothing if the model is over-constrained (hiding real 
 or under-constrained (emitting impossible counterexamples). Apply these five rules
 while constructing and reviewing any SMT or TLA+ model:
 
-1. **Atomicity Split Discipline**: Never merge multi-step code into one atomic TLA+
-   action across a real preemption or observation boundary. Always split across lock
-   releases, non-atomic read-check-write sequences, concurrent multi-field publication
-   boundaries (updating local state fields before publishing a shared visibility
-   counter/flag), async/IO/message hops, state-update vs. external-notification
-   boundaries, and timeout/cancel/error paths. Prune irrelevant payload bytes or apply
-   `SYMMETRY` to control state explosion—never collapse concurrency boundaries.
+1. **Atomicity, Concurrency Topology & Outer-Entry Fidelity**: Never merge multi-step code
+   into one atomic TLA+ action across a real preemption or observation boundary. Always split
+   across lock releases, non-atomic read-check-write sequences, non-atomic multi-variable
+   state publication and visibility reordering across concurrent actors, async/IO/message
+   hops, state-update vs. external-notification boundaries, and timeout/cancel/error paths.
+   Match concurrency boundaries strictly to actual serialization domains (never model
+   co-serialized work on one executor/thread/lock as independent parallel actors; blocking
+   inside a shared executor must stall sibling progress in the model), route modeled paths
+   through actual outermost wrappers/decorators rather than inner shortcuts, and model message
+   loss/reordering/partial failure wherever state reset depends on completion. Prune
+   irrelevant payload bytes or apply `SYMMETRY` to control state explosion—never collapse
+   concurrency boundaries.
 2. **Hostile Environment, Recurrent Faults & Assumption Ledger with Lower-Level Handoff**:
    Outside the verified module, default to adversarial and recurrent external faults
    (reordering, duplication, loss, stale delivery/ABA, re-entry, cancellation,
@@ -108,29 +118,39 @@ while constructing and reviewing any SMT or TLA+ model:
    (`Create/Open`, `Destroy/Close`, `Reconfigure`) interleaved with active/constrained
    states—never freeze dynamic topology into static `Init`.
 4. **Five-Way Fidelity Calibration**:
-   - **Reachability Witness**: Beyond 0 dead actions (`-coverage 1`), verify key
-     positive and recovery milestones are actually reachable (e.g., temporary negated
-     milestone check) so safety isn't trivially satisfied by idling.
-   - **Counterexample Plausibility Audit**: Inspect every `_Buggy.cfg` trace step
-     against real source code. An impossible step means the model is under-constrained;
-     inability to reproduce a known real bug class means the model is over-constrained.
+   - **Reachability, Unreferenced-Action & Caller Check**: Beyond 0 dead actions (`-coverage 1`)
+     and `run_tlc.py`'s static unreferenced-action check (every `.tla` action operator reachable
+     from `Spec`/`Next`), verify key positive and recovery milestones are actually reachable
+     (e.g., temporary negated milestone check) and confirm `>= 1` non-test production caller
+     for every defended hook (with no pre-use self-clobbering flag overwrite).
+   - **Counterexample Plausibility & `1:1` Anti-Flag-Echo Audit**: Confirm `1:1` `_Buggy*.cfg`
+     coverage for every `Enable*`/`Fix*` toggle with zero Flag-Echo mutations (`IF guard THEN
+     safe ELSE bad' = TRUE`), and inspect every `_Buggy.cfg` trace step against real source
+     code. An impossible step means the model is under-constrained; inability to reproduce a
+     known real bug class means the model is over-constrained.
    - **Bidirectional Action-to-Code Exhaustiveness (`model ↔ code`)**: Map each TLA+
      `Action` and key state variable forward (`action -> file:line` plus lock/async
      boundary) AND perform **reverse entry exhaustiveness** (`code -> model`): enumerate
-     *all* production call sites that create, mutate, enforce, or unblock a protected
-     invariant or blocked state and confirm none bypass the model.
-   - **Two-Sided Guard & Contract Coherence**: Encode exact implementation boolean
-     predicates (not idealized paraphrases); for irreversible, rejecting, or fallback
-     transitions prove both post-action safety and `NoPrematureTrigger` (paired with a
-     `_Buggy` mutation); and prove `Advertised(s) => Admissible(s)` for exported
-     readiness/capability queries.
+     *all* production call sites touching a protected state (creating, mutating, enforcing,
+     or unblocking it) and confirm none bypass the model.
+   - **Necessary-and-Sufficient Guard Exactness & Non-Tautology**: Encode exact implementation
+     boolean predicates (not paraphrases); audit implication polarity and non-tautology (`A => B`
+     vs `B => A`); prove both post-action invariant safety AND that the exact code guard
+     triggers only when its required triggering condition holds, never prematurely or
+     unconditionally (paired with a `_Buggy` mutation); and verify `Advertised(s) => Admissible(s)`
+     via shared cross-boundary fixtures/artifacts rather than symmetric mocks.
    - **Trace Conformance (High-Risk Paths)**: Optionally replay representative TLC
      traces as deterministic unit tests against the real implementation.
 5. **Red-Flag Veto**: Reject models built around a patch instead of the underlying
-   interaction, super-atomic transitions, tautological invariants (`TypeOK`-only),
-   unbacked guards/`SF`, `N=1` bounds, static-only `Init` hiding dynamic lifecycle
-   bypasses, unexamined reverse code entries, one-sided safety proofs without
-   `NoPrematureTrigger` on destructive guards, or unhanded-off abstraction seams. See
+   interaction, super-atomic transitions, co-serialized actors modeled as independent parallel
+   actors, inner shortcuts bypassing outermost wrappers, unmodeled completion-dependent loss,
+   tautological invariants (`TypeOK`-only) or wrong implication polarity, Flag-Echo mutations,
+   unreferenced `.tla` action operators, missing `1:1` toggle mutations, missing production
+   callers or pre-use self-clobbering flag overwrites, unbacked guards/`SF`, `N=1` bounds,
+   static-only `Init` hiding dynamic lifecycle bypasses, unexamined reverse code entries,
+   one-sided safety proofs without necessary-and-sufficient guard exactness, hand-copied
+   constants instead of executable source extraction, symmetric-mock contract tests, or
+   unhanded-off abstraction seams. See
    [references/audit-templates.md](./references/audit-templates.md) for checklists.
 
 ---

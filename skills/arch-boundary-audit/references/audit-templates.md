@@ -55,8 +55,18 @@ topological ordering (zero directed cycles):
 
 ## 3. Pillar 3 — TLA+ Paired Positive + `_Buggy` Mutation Template
 
-Always gate each critical defense mechanism with a boolean constant so the exact same
-spec proves both safety (`TRUE`) and non-vacuity (`FALSE` catches the target bug):
+Always gate each critical defense mechanism with a boolean constant (`Enable*` / `Fix*`)
+so the exact same spec proves both safety (`TRUE`) and non-vacuity (`FALSE` catches the
+target bug):
+
+- **`1:1` Toggle Coverage**: Every `Enable*` / `Fix*` toggle in a spec MUST have a
+  dedicated `*_Buggy*.cfg` mutation.
+- **Anti-Flag-Echo Rule**: Never write mutations as `IF guard THEN safe ELSE bad' = TRUE`;
+  a mutation must only disable the real guard and fail via natural state-space execution.
+- **Static Unreferenced-Action & Caller Gate**: `run_tlc.py` fails unless every action
+  operator in `.tla` is reachable from `Spec`/`Next`, and code audits must confirm `>= 1`
+  real non-test production caller for every defended hook (with no pre-use self-clobbering
+  flag overwrite).
 
 ```tla
 CONSTANTS MaxItems, EnableGuard
@@ -118,8 +128,10 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Boundary in Real Code | Modeling Rule |
 | :--- | :--- |
 | Lock release / re-acquire, or non-CAS `read -> check -> write` | **MUST split** into separate TLA+ actions exposing intermediate state (catches TOCTOU). |
-| Concurrent multi-field publication (update local field(s), then publish shared flag/counter) | **MUST split** across local writes vs. shared publication, or explicitly hand off to a memory-ordering / concurrency verifier (`loom`/CBMC). |
-| Async `await`, queue push/pop, RPC/packet send/receive, callback registration vs. firing | **MUST split** submit and completion into distinct actions. |
+| Concurrent multi-variable publication (non-atomic multi-variable state publication and visibility reordering across concurrent actors) | **MUST split** across local writes vs. shared publication, or explicitly hand off to a memory-ordering / concurrency verifier (`loom`/CBMC). |
+| Shared serial executor, single-thread event loop, or held lock | **MUST serialize** co-hosted actors in one execution domain; blocking inside it stalls sibling progress in the model. |
+| Outermost entry/wrapper/decorator vs. internal helper | **MUST route** modeled calls through the outermost entry/wrapper so wrapper drops or pre-checks are never bypassed. |
+| Completion-dependent state resets, async `await`, queue push/pop, RPC/packet send/receive, callback registration vs. firing | **MUST split** submit and completion into distinct actions and model message loss/reordering/partial failure. |
 | State persistence vs. external notification / reply | **MUST split** so crash/restart can occur in between. |
 | Timeout, cancellation, error return, reset/reconfig | **MUST model** on equal footing with the happy path. |
 | Payload bytes, logging/metrics, unrelated pure helpers | **Abstract away** (or group via `SYMMETRY`) to prevent state explosion without shrinking concurrency. |
@@ -160,11 +172,12 @@ Status values:
 Verify traceability in **both directions**:
 - **Forward (`model -> code`)**: Bind every TLA+ action (and key state variable) to its
   implementing code span so refactors altering locking or async boundaries immediately
-  surface as `drift`.
-- **Reverse (`code -> model`)**: Enumerate *all* production call sites that create,
-  mutate, enforce, or unblock a protected invariant or blocked state (including lifecycle
-  open/close/reconfigure, error/timeout recovery, and administrative reset paths) and
-  confirm each maps to a modeled transition or an explicitly justified exemption.
+  surface as `drift`. Run `run_tlc.py` to enforce zero unreferenced `.tla` action operators.
+- **Reverse (`code -> model`)**: Enumerate *all* production call sites touching a protected
+  state (creating, mutating, enforcing, or unblocking it — including dynamic lifecycle
+  admission, recovery, teardown, and reconfiguration paths), confirm none bypass the model,
+  and verify `>= 1` real non-test production caller for every defended hook with no pre-use
+  self-clobbering flag overwrite.
 
 | Model | TLA+ Action | Source Span | Atomicity / Split Note | Reverse Entry Audit | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -174,35 +187,44 @@ Verify traceability in **both directions**:
 ### 4.5 Five-Way Fidelity Calibration & Red-Flag Veto Checklist
 
 Before accepting a green proof:
-1. **Reachability Witness**: Run `-coverage 1` (zero 0-hit actions) AND verify core
-   positive/recovery milestones are reachable (e.g., temporary negated invariant
-   `~CompletedRecovery` produces a valid witness trace).
-2. **Counterexample Plausibility Audit**: Walk every step of each `*_Buggy.cfg`
-   counterexample against real source code:
+1. **Reachability, Unreferenced-Action & Caller Gate**: Run `run_tlc.py` (enforces static
+   unreferenced-action check across `.tla` operators and `-coverage 1` with zero 0-hit
+   actions), verify core positive/recovery milestones are reachable (e.g., temporary negated
+   invariant `~CompletedRecovery` produces a valid witness trace), and verify `>= 1` real
+   non-test production caller per defended hook with no pre-use self-clobbering flag overwrite.
+2. **Counterexample Plausibility & `1:1` Anti-Flag-Echo Mutation Audit**: Confirm every
+   `Enable*`/`Fix*` toggle has a dedicated `*_Buggy*.cfg` mutation with zero Flag-Echo
+   mutations (`IF guard THEN safe ELSE bad' = TRUE`), and walk every step of each
+   `*_Buggy*.cfg` counterexample against real source code:
    - Impossible step in real code → model is **under-constrained** (tighten with real mechanism).
    - Known real bug class not reproduced when its guard is disabled → model is
      **over-constrained** (split actions or make environment more hostile).
-3. **Bidirectional Exhaustiveness & Drift Check (`model ↔ code`)**: Confirm every Z3
-   constant anchor, Assumption Ledger evidence pointer (plus lower-level handoff), and
-   TLA+ Action-to-Code span matches the current tree — AND reverse-enumerate all
-   production create/mutate/enforce/unblock call sites so none bypass the model.
-4. **Two-Sided Guard & Contract Coherence**: Confirm modeled guards match exact
-   implementation boolean predicates; for irreversible, rejecting, or fallback
-   transitions prove both post-action safety and `NoPrematureTrigger` (with a paired
-   `_Buggy` mutation); and verify `Advertised(s) => Admissible(s)` for exported queries.
+3. **Bidirectional Exhaustiveness & Executable Drift Check (`model ↔ code`)**: Confirm
+   verification scripts parse constants, bit-widths, and guards directly from real source
+   (`DRIFT` check rather than hand-copied literals), Assumption Ledger evidence pointers
+   (plus lower-level handoffs) and TLA+ Action-to-Code spans match the current tree, and
+   all production paths touching a protected state are reverse-enumerated against the model.
+4. **Necessary-and-Sufficient Guard Exactness & Non-Tautology**: Confirm modeled guards
+   match exact implementation boolean predicates; audit implication polarity and non-tautology
+   (`A => B` vs `B => A`); prove both post-action invariant safety AND that the exact code
+   guard triggers only when its required triggering condition holds, never prematurely or
+   unconditionally (paired with a `_Buggy` mutation); and verify `Advertised(s) => Admissible(s)`
+   via shared cross-boundary artifacts/fixtures rather than symmetric mocks.
 5. **Trace Conformance (Optional for Critical State Machines)**: Replay key TLC traces
    as deterministic unit tests against the real implementation.
 
 **Immediate Veto Red Flags (Reject & Remodel):**
 - Model was written around the bugfix rather than the original concurrent interaction.
-- One atomic action spans a lock release, multi-field publication boundary, I/O hop, or async boundary.
-- Only `TypeOK` or tautological invariants are checked.
+- One atomic action spans a lock release, non-atomic multi-variable state publication and visibility reordering across concurrent actors, I/O hop, or async boundary.
+- Co-serialized actors sharing an executor/thread/lock are modeled as independent parallel actors, or modeled paths bypass outermost wrappers/decorators or omit loss/reordering on completion-dependent resets.
+- Only `TypeOK`, tautological invariants, or wrong-polarity implications (`B => A` for `A => B`) are checked.
+- Flag-Echo mutations (`IF guard THEN safe ELSE bad' = TRUE`), missing `1:1` `_Buggy` mutations for `Enable*`/`Fix*` toggles, or unreferenced `.tla` action operators omitted from `Spec`/`Next`.
 - `SF` or ad-hoc guards were added solely to silence a counterexample without code/contract backing.
 - Toy bounds (`Actors = 1`, `Capacity = 1`, or unbounded `Int` for machine bit-vectors).
 - Dynamic participants or resources are frozen into static `Init` instead of modeling interleaved lifecycle transitions (`Create/Open`, `Destroy/Close`, `Reconfigure`).
-- Reverse code entry paths (create/mutate/enforce/unblock sites) were not enumerated against the model.
-- Destructive, rejecting, or fallback guards only prove post-action safety without `NoPrematureTrigger`.
-- Folded-out sub-state details lack an explicit lower-level verifier handoff.
+- Reverse code paths touching a protected state were not enumerated, a defended hook has `0` non-test production callers, or a flag is self-clobbered before use.
+- Critical transition guards only prove post-action safety without necessary-and-sufficient guard exactness.
+- Constants/widths are hand-copied instead of parsed from source, cross-boundary contracts are tested only via symmetric mocks, or folded-out sub-state details lack a lower-level verifier handoff.
 
 ---
 
