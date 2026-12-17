@@ -7,22 +7,39 @@ to the target project's real modules.
 
 ## 1. Pillar 1 — Declarative Structural DAG Checklist
 
-Define and enforce these four rule groups in the repository's language-appropriate
+Define and enforce these six rule groups in the repository's language-appropriate
 checker (AST/import scanner, build-graph validator, or CI script):
 
 1. **Layer Ordering**: Assign each module/package an integer rank (`L0` leaf → `LN`
-   top). Reject any production import `src -> dst` where `rank(src) < rank(dst)`.
+   top). Reject any production import `src -> dst` where `rank(src) < rank(dst)` across
+   the transitive public-interface closure.
 2. **Intra-Layer Sub-Tiers**: Within a large layer, enforce strict intra-layer sub-tiers
    (e.g., orchestration -> primitive) so internal orchestration never forms cycles with
    internal primitives.
 3. **Sibling Family Disjointness (`A ⊥ B`)**: List mutually independent peer families
-   (e.g., `adapter_a`, `adapter_b`, `frontend_x`, `frontend_y`) and reject any direct
-   import between distinct families.
+   (e.g., `adapter_a`, `adapter_b`, `frontend_x`, `frontend_y`) and reject any direct or
+   transitive import between distinct families.
 4. **Private / Forbidden Symbol & Artifact Hygiene**:
    - Ban internal headers/modules from being imported outside their owning package.
    - Ban upper-layer role/presentation names inside lower core/resource layers.
    - When distinct build profiles exist (e.g., stripped or minimal builds), verify
      excluded modules/symbols are absent from the final binary/package.
+5. **Intra-Node Cohesion, Anti-Umbrella & Anti-Laundering**:
+   - Forbid catch-all umbrella interfaces/files aggregating unrelated domains and
+     multi-contract implementation monoliths (`1 capability contract ↔ 1 cohesive unit`).
+   - Keep declarative composition roots free of domain protocol/payload parsers or
+     data-plane engines.
+   - Forbid intermediate pass-through re-exports laundering skip-layer calls,
+     process-global mutable callback hooks, and duplicate wrappers or bound formulas over
+     the same capability.
+6. **Transitive Closure, Config/ABI Hygiene & Scanner Soundness**:
+   - Check transitive header/export closure rather than 1-hop imports alone; isolate raw
+     global build-configuration headers and forbid unguarded conditional layout/alignment
+     fields that vary across translation units.
+   - Treat compound conditional blocks compiled under any production feature (e.g.,
+     `any(test, feature = ...)`) as production code, tokenize string/comment literals so
+     braces inside literals cannot desynchronize block tracking, and scan root manifests
+     plus in-tree/vendored sub-packages without permanent file exemptions.
 
 ---
 
@@ -145,6 +162,7 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Capacity / queue / sliding window / eviction | Capacity `C >= 2` and total requests `>= C + 1` | Forces saturation, backpressure, wrap, or eviction paths. |
 | Dynamic lifecycle topology (participants / sessions / resources) | `Create/Open`, `Destroy/Close`, `Reconfigure` interleaved with active/constrained states | Freezing dynamic topology into static `Init` hides entry/exit races and bypass paths. |
 | Fixed-width arithmetic / wrap / overflow (Z3) | Exact `QF_BV` bit-width & signedness | Never substitute unbounded `Int` for machine integers. |
+| Multi-regime runtime capability / alignment parameters | Parameterize across all valid/negotiated granularities (e.g., block, packet, page, or word sizes) | Proving only one default granularity hides truncation, rounding, or alignment bugs on other runtime modes. |
 
 ### 4.3 Assumption Ledger & Lower-Level Handoff Template
 
