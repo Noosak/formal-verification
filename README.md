@@ -25,7 +25,7 @@ This creates a plugin-local `.venv`, installs `z3-solver` and `mcp`, verifies th
 
 If you prefer a global tool install (`uv tool install .` or `pipx install .`), you can instead use `mcp_config.example.json` as `mcp_config.json` directly.
 
-### 2. Optional: TLA+ / TLC Setup (No WSL or Shell Wrappers Required)
+### 2. Optional: TLA+ / TLC Setup (No VM or Shell Wrappers Required)
 
 Install Java 11+ (OpenJDK / Temurin) and download `tla2tools.jar` to `~/.tla/tla2tools.jar` (or set `TLA2TOOLS_JAR`), then verify:
 

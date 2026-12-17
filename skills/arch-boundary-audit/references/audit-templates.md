@@ -25,8 +25,10 @@ checker (AST/import scanner, build-graph validator, or CI script):
    - When distinct build profiles exist (e.g., stripped or minimal builds), verify
      excluded modules/symbols are absent from the final binary/package.
 5. **Intra-Node Cohesion, Anti-Umbrella & Anti-Laundering**:
-   - Forbid catch-all umbrella interfaces/files aggregating unrelated domains and
-     multi-contract implementation monoliths (`1 capability contract ↔ 1 cohesive unit`).
+   - Forbid catch-all umbrella interfaces/files aggregating unrelated domains,
+     multi-contract implementation monoliths (`1 capability contract ↔ 1 cohesive unit`),
+     and horizontal multi-backend conditional-compilation monoliths (`1 backend ↔ 1
+     dedicated implementation unit` behind a thin facade).
    - Keep declarative composition roots free of domain protocol/payload parsers or
      data-plane engines.
    - Forbid intermediate pass-through re-exports laundering skip-layer calls,
@@ -36,10 +38,11 @@ checker (AST/import scanner, build-graph validator, or CI script):
    - Check transitive header/export closure rather than 1-hop imports alone; isolate raw
      global build-configuration headers and forbid unguarded conditional layout/alignment
      fields that vary across translation units.
-   - Treat compound conditional blocks compiled under any production feature (e.g.,
-     `any(test, feature = ...)`) as production code, tokenize string/comment literals so
-     braces inside literals cannot desynchronize block tracking, and scan root manifests
-     plus in-tree/vendored sub-packages without permanent file exemptions.
+   - Treat disjunctive conditional-compilation guards mixing test and production flags as
+     production code, tokenize string/comment literals so braces inside literals cannot
+     desynchronize block tracking, verify non-default feature matrices and cross-target
+     conditional branches, and scan root manifests plus in-tree/vendored sub-packages
+     without permanent file exemptions.
 
 ---
 
@@ -392,7 +395,10 @@ Before accepting a green proof:
 - `broken`: Active DAG violation, SMT counterexample, TLC failure, or unkilled `_Buggy` mutation.
 - `exempt`: Pure leaf/tooling module intentionally outside formal proof scope.
 
-### Strict Gate Requirements (No Legacy Optionality)
+### Strict Gate Requirements (No Legacy Optionality & Fail-Closed Runners)
+Automated formal gate runners must require all configured proof engines (`SMT`,
+model checker, source-anchor check) by default, fail non-zero if a solver or binding is
+missing, and never emit `PASSED` when any check was skipped under an explicit opt-out.
 `render_audit_report.py` enforces strict gate soundness before returning `Gate=PASSED`
 (exit code `0`; returns exit code `2` on `Gate=ATTENTION` unless `--allow-fail` is set):
 - **Non-Empty & Referentially Clean**: At least one SMT proof or TLA+ model must exist;
