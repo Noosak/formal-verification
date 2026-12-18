@@ -153,6 +153,9 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Outermost entry/wrapper/decorator vs. internal helper | **MUST route** modeled calls through the outermost entry/wrapper so wrapper drops or pre-checks are never bypassed. |
 | Completion-dependent state resets, async `await`, queue push/pop, RPC/packet send/receive, callback registration vs. firing | **MUST split** submit and completion into distinct actions and model message loss/reordering/partial failure. |
 | State persistence vs. external notification / reply | **MUST split** so crash/restart can occur in between. |
+| Teardown, detach, or resource deallocation (`Drain-Before-Free`) | **MUST split** `StopAdmission / SignalCancel`, `InFlightCallbackOrWorker`, `DrainJoin`, and `FreeUnderlyingPool` into distinct actions so premature free/use-after-free is exposed. |
+| Local timeouts vs. wall-clock / remote timestamps | **MUST model** wall-clock jumps and remote clock domains independently; timeouts/leases depend strictly on monotonic local ticks. |
+| Queue/ring backpressure & lossy streams | **MUST forbid** silent drops on discrete control queues; model lossy overwrite with explicit drop-counter increments. |
 | Multi-step `k/N` initialization vs. partial-init failure | **MUST model** mid-init failure/cancellation unwinding steps `1..k-1` in reverse without clobbering active sibling instances. |
 | Decoupled IPC / device-host version or capability negotiation | **MUST model** version/capability mismatch and unknown-field/TLV ingress with fail-closed rejection (never silent misinterpretation). |
 | Timeout, cancellation, error return, reset/reconfig | **MUST model** on equal footing with the happy path. |
@@ -166,6 +169,7 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | ABA / stale token / delayed callback re-entry | `>= 3` epochs/generations (or full `A -> B -> A` cycle) | `2` states often cannot separate fresh vs. recycled tokens. |
 | Capacity / queue / sliding window / eviction | Capacity `C >= 2` and total requests `>= C + 1` | Forces saturation, backpressure, wrap, or eviction paths. |
 | Dynamic lifecycle topology (participants / sessions / resources) | `Create/Open`, `Destroy/Close`, `Reconfigure` interleaved with active/constrained states | Freezing dynamic topology into static `Init` hides entry/exit races and bypass paths. |
+| Drain-Before-Free teardown / async cancellation | `>= 1` active callback/worker in flight concurrent with shutdown | Reveals premature resource free before in-flight work drains. |
 | Fixed-width arithmetic / wrap / overflow (Z3) | Exact `QF_BV` bit-width & signedness | Never substitute unbounded `Int` for machine integers. |
 | Multi-regime runtime capability / alignment parameters | Parameterize across all valid/negotiated granularities (e.g., block, packet, page, or word sizes) | Proving only one default granularity hides truncation, rounding, or alignment bugs on other runtime modes. |
 

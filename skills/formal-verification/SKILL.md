@@ -1,6 +1,6 @@
 ---
 name: formal-verification
-description: "Formal verification routing and proof-hygiene methodology for systems, protocol, and embedded design and code (pre-code design boundary and admission-contract proofs, selecting between Z3 SMT proofs, TLA+/TLC model checking, Rust Kani/Loom, C CBMC, and Lean 4; preventing vacuous proofs; and mapping counterexamples back to specs, source code, and regression tests). Use before writing code on high-risk designs or when proving invariants, verifying protocol/concurrency safety, checking arithmetic/bitfield equivalence, or validating state machines."
+description: "Formal verification routing and proof-hygiene methodology for systems, protocol, and embedded design and code (pre-code boundary/admission proofs, Z3 SMT, TLA+/TLC, Kani/Loom, CBMC, Lean 4; slot/handle epoch fencing, drain-before-free teardown, monotonic vs. cross-domain timebases, capability negotiation, and queue/ring backpressure). Use before coding high-risk boundaries or when changing invariants, timers, fencing, teardown, or state machines."
 ---
 
 # Formal Verification Methodology
@@ -20,11 +20,12 @@ Before expanding implementation code on a new subsystem, protocol, state machine
 
 **High ROI targets (verify these):**
 - Boundary & admission contracts (`Advertised(s) => Admissible(s)` across reachable internal states).
-- Modular arithmetic & wrap-around (sequence numbers, sliding windows, deadlines, ring-buffer indices).
-- Guard precision & stability: two-sided necessary-and-sufficient guard exactness, idempotent trigger consumption, monotonic `RetryBudget` (single retry owner per causal chain), and hysteresis (`enter != exit`) on adaptive mode switches.
+- Modular arithmetic & monotonic timebase hygiene (sequence numbers, sliding windows, deadlines, ring indices; keeping local monotonic timers isolated from wall-clock jumps and raw cross-clock timestamp subtraction).
+- Guard precision & stability: two-sided necessary-and-sufficient guard exactness, idempotent trigger consumption, monotonic `RetryBudget`, and hysteresis (`enter != exit`) on adaptive mode switches.
 - Decoupled cross-process / host-firmware capability & version negotiation (unknown-field/TLV handling and fail-closed version mismatches).
-- Bitfield codecs, parser bounds, and optimization equivalence (`old_fn == new_fn`).
-- Lifecycle & concurrent interleavings: dynamic create/open/destroy/reconfigure, `k/N` partial-init reverse rollback without clobbering active siblings, borrow/return ownership, packet loss/reorder/duplication, and deadlock/livelock freedom.
+- Lossless vs. lossy backpressure contracts: zero silent drops on discrete reliable control channels, plus monotonic discontinuity/drop counter invariants on lossy stream rings.
+- Bitfield codecs, parser bounds (`offset + len` wrap freedom), and optimization equivalence (`old_fn == new_fn`).
+- Lifecycle, fencing & concurrent interleavings: dynamic create/open/destroy/reconfigure, monotonic `generation`/`epoch` fencing against stale callbacks/ABA, `k/N` partial-init reverse rollback without sibling clobber, **Drain-Before-Free teardown ordering** (`Stop -> Cancel -> Drain -> Free`), packet loss/reorder/duplication, and deadlock/livelock freedom.
 - Narrow `unsafe` Rust or C pointer/bounds logic.
 
 **Skip formal verification when:**

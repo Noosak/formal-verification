@@ -36,8 +36,8 @@ Turn boundary contracts into executable zero-violation checks across both atomic
 4. **Intra-Node Cohesion, Anti-Umbrella & Anti-Collapsing**:
    - Reject catch-all umbrella interfaces/files (`*common*`, `*misc*`), horizontal multi-backend conditional monoliths (`1 backend <-> 1 dedicated unit` under a thin facade), domain parsers pushed into declarative composition roots, pass-through re-export laundering, and global mutable callback hooks.
    - Enforce `1:1` Extract-and-Retire uniqueness (delete superseded copies across splits or lock unavoidable mirrors with compile-time equality asserts).
-5. **Orthogonality & Compatibility Discipline**: Keep conflicting workloads orthogonal, keep blocking I/O off latency-critical paths, preserve structured error taxonomies across IPC/FFI boundaries, and enforce the **3-tier compatibility discipline** (delete co-deployed internal shims; version/capability negotiation + fail-closed mismatch on decoupled IPC/wire peers; atomic headers on durable storage).
-6. **Execution-Context & Wrapper/Dispatch Completeness**: Enforce transitive context compatibility (ISR/atomic/held-lock callers never reach blocking work), explicit wrapper forwarding, exhaustive variant dispatch, and `>= 1` production caller per defended hook.
+5. **Orthogonality & Compatibility Discipline**: Keep control planes and fixed pre-allocated data-plane rings orthogonal, keep local monotonic clocks isolated from wall-clock jumps and unaligned remote clocks, forbid silent drops on discrete control channels (require counted drops on lossy rings), preserve structured error taxonomies across IPC/FFI boundaries without silent discards, and enforce **3-tier compatibility** (delete co-deployed internal shims; version/capability negotiation + fail-closed mismatch on decoupled IPC/wire peers; atomic headers on durable storage).
+6. **Execution-Context, Teardown-Drain & Wrapper Completeness**: Enforce transitive context compatibility (ISR/atomic/held-lock callers never reach blocking work), `Stop -> Cancel -> Bounded Drain/Join -> Free` teardown ordering, epoch fencing on reusable slots/handles, explicit wrapper forwarding, exhaustive variant dispatch, and `>= 1` production caller per defended hook.
 7. **Artifact, Conditional-Profile, Diff-to-Gate & Scanner Soundness**:
    - Verify minimal-profile resolved dependency graphs exclude optional heavy/lower packages and keep minimal entrypoints/help consistent.
    - Assert negative separation between split deliverables (no aliased/hardlinked copies) and zero leftover debug artifacts.
@@ -49,7 +49,7 @@ Turn boundary contracts into executable zero-violation checks across both atomic
 
 ## 2. Pillar 2 — Invariant, Bounds & Contract Gate (Z3 SMT)
 
-Verify arithmetic, wrap-around, admission (`Advertised(s) => Admissible(s)` quantified across all valid/negotiated runtime granularities), two-sided guard exactness, idempotent trigger consumption, hysteresis (`enter != exit`), monotonic `RetryBudget` bounds, and codec/optimization equivalence:
+Verify arithmetic, monotonic deadline/wrap safety (local monotonic clocks isolated from wall-clock/remote domains), ingress `offset + len` bounds, admission (`Advertised(s) => Admissible(s)` across negotiated granularities), two-sided guard exactness, idempotent triggers, hysteresis (`enter != exit`), `RetryBudget`, and codec equivalence:
 
 1. **Exact Machine & Multi-Regime Semantics**: Match implementation `QF_BV` bit-widths and signedness; hand off IEEE-754/quantized/SIMD/accelerator arithmetic to cross-backend CPU reference parity and `NaN`/`Inf`/subnormal poison tests.
 2. **Mandatory Non-Vacuity & Polarity Audit**: Run `check_vacuity=True` (with SAT witness) via `prove_property` / `prove_batch`, and check implication polarity (`A => B` vs `B => A`).
@@ -59,7 +59,7 @@ Verify arithmetic, wrap-around, admission (`Advertised(s) => Admissible(s)` quan
 
 ## 3. Pillar 3 — Concurrent State-Machine & Mutation Gate (TLA+ / TLC)
 
-Verify safety (`TypeOK`, disjoint ownership, partial-init `k/N` reverse rollback without sibling clobber, negotiated version/capability mismatch safety, no stale tokens) and fairness-guarded liveness under recurrent faults:
+Verify safety (`TypeOK`, disjoint ownership, epoch/generation fencing against stale ABA callbacks, `k/N` partial-init rollback, **Drain-Before-Free teardown** without freeing while workers/callbacks remain active, lossless control vs. counted lossy rings, capability-mismatch safety) and fairness-guarded liveness under recurrent faults:
 
 1. **Mandatory `1:1` Paired `_Buggy.cfg` Falsification**: Pair every `Enable*`/`Fix*` defense toggle `1:1` with a `*_Buggy*.cfg` run (`Enable* = FALSE`) failing naturally on the exact target invariant (zero Flag-Echo mutations `IF guard THEN safe ELSE bad' = TRUE`).
 2. **Static Unreferenced-Action, `1:1` Toggle, Coverage & Caller Audit**: Run `run_tlc.py` (enforces bounded `--timeout-sec`, `-coverage 1` with 0 dead actions, static `1:1` `Enable*`/`Fix*` toggle mutation coverage, and static transitive reachability from `Spec`/`Next`) and verify `>= 1` non-test production caller per defended hook with no self-clobbering overwrite.
