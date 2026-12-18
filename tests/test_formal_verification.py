@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Automated verification tests for formal-verification scripts and fixtures."""
+
+from __future__ import annotations
+
+import copy
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+AUDIT_DIR = REPO_ROOT / "skills" / "arch-boundary-audit"
+AUDIT_SCRIPTS = AUDIT_DIR / "scripts"
+EXAMPLES_DIR = AUDIT_DIR / "examples"
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(AUDIT_SCRIPTS))
+
+import collect_tlc_results  # noqa: E402
+import preflight_sanitize  # noqa: E402
+import render_audit_report  # noqa: E402
+import run_tlc  # noqa: E402
+
+try:
+    import z3_mcp_server  # noqa: E402
+except ImportError:
+    z3_mcp_server = None
+
+
+class FormalVerificationSelfTest(unittest.TestCase):
+    def test_preflight_sanitize_defaults_and_leaks(self) -> None:
+        self.assertEqual(
+            preflight_sanitize.DEFAULT_ALLOW_PATHS,
+            {"examples/minimal-fail-bundle.json"},
+            "Production scripts must never be exempted from sanitization",
+        )
+        findings_fv = preflight_sanitize.scan_root(
+            REPO_ROOT,
+            set(preflight_sanitize.DEFAULT_ALLOW_PATHS),
+            check_skill_decoupling=True,
+        )
+        self.assertEqual(findings_fv, [], f"unexpected findings in formal-verification: {findings_fv}")
+
+        arch_root = REPO_ROOT.parent / "architecture-review"
+        if arch_root.is_dir():
+            findings_ar = preflight_sanitize.scan_root(
+                arch_root,
+                set(preflight_sanitize.DEFAULT_ALLOW_PATHS),
+                check_skill_decoupling=True,
+            )
+            self.assertEqual(findings_ar, [], f"unexpected findings in architecture-review: {findings_ar}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Construct leak samples dynamically so this test file itself stays clean.
+            sample_py = tmp_path / "sample.py"
+            sample_py.write_text(
+                "\n".join(
+                    [
+                        "a = '" + "D" + ":\\\\private\\\\build.log'",
+                        "b = 'file:///c" + "%3A/Users/alice/secret'",
+                        "c = '" + "github_" + "pat_" + "1234567890abcdefghijklmno'",
+                        "d = '" + "AKIA" + "1234567890ABCDEF'",
+                        "e = 'https://" + "dev:pass123" + "@example.com/repo.git'",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            hook_file = tmp_path / "pre-commit"
+            hook_file.write_bytes(b"#!/bin/sh\r\necho '/home/" + b"alice/work/run'\r\n")
+
+            findings = preflight_sanitize.scan_root(tmp_path, set())
+            joined = "\n".join(findings)
+            for tag in (
+                "WIN_ABS_PATH",
+                "WIN_URL_ABS_PATH",
+                "TOKEN_PREFIX",
+                "BASIC_AUTH_URL",
+                "CRLF_SHELL_SCRIPT",
+                "UNIX_HOME_PATH",
+            ):
+                self.assertIn(tag, joined, f"missing expected preflight finding {tag} in:\n{joined}")
+
+    @unittest.skipIf(z3_mcp_server is None, "z3-solver / mcp not installed in current Python")
+    def test_z3_mcp_server_comment_and_batch_isolation(self) -> None:
+        assert z3_mcp_server is not None
+        res_comment = z3_mcp_server.prove_property(
+            "(declare-const x (_ BitVec 8))\n(assert (bvult x (_ bv10 8)))",
+            "(bvult (bvadd x (_ bv1 8)) (_ bv20 8)) ; trailing comment must not break parens",
+        )
+        self.assertEqual(res_comment["verdict"], "PROVED", res_comment)
+        self.assertTrue(res_comment["vacuity_checked"])
+        self.assertIn("vacuity_witness", res_comment)
+
+        res_vac = z3_mcp_server.prove_property(
+            "(declare-const x Int)\n(assert (> x 10))\n(assert (< x 5))",
+            "(= x 0)",
+        )
+        self.assertEqual(res_vac["verdict"], "VACUOUS_ASSUMPTIONS")
+
+        batch = z3_mcp_server.prove_batch(
+            [
+                {
+                    "id": "valid",
+                    "declarations_and_assumptions_smt2": "(declare-const a Int)\n(assert (> a 0))",
+                    "property_smt2": "(>= a 1)",
+                    "check_vacuity": "true",
+                },
+                {
+                    "id": "bad_timeout",
+                    "declarations_and_assumptions_smt2": "(declare-const a Int)",
+                    "property_smt2": "(= a a)",
+                    "timeout_ms": "not_an_int",
+                },
+                {
+                    "id": "bad_bool",
+                    "declarations_and_assumptions_smt2": "(declare-const a Int)",
+                    "property_smt2": "(= a a)",
+                    "check_vacuity": "maybe",
+                },
+                "not_a_dict",  # type: ignore[list-item]
+            ]
+        )
+        self.assertEqual(batch["total"], 4)
+        self.assertEqual(batch["proved"], 1)
+        self.assertEqual(batch["results"][0]["verdict"], "PROVED")
+        self.assertEqual(batch["results"][1]["verdict"], "PARSE_ERROR")
+        self.assertEqual(batch["results"][2]["verdict"], "PARSE_ERROR")
+        self.assertEqual(batch["results"][3]["verdict"], "PARSE_ERROR")
+
+    def test_run_tlc_parsing_and_unreferenced_wrappers(self) -> None:
+        win_cfg = "C" + r":\work\Model_Buggy.cfg"
+        cfg_p, toggle, inv = run_tlc._parse_mutation_spec(
+            f"{win_cfg}:[mode |-> a:b]:NoStaleRelease"
+        )
+        self.assertEqual(str(cfg_p), win_cfg)
+        self.assertEqual(toggle, "[mode |-> a:b]")
+        self.assertEqual(inv, "NoStaleRelease")
+
+        cfg_s, toggle_s, inv_s, log_s = collect_tlc_results._parse_mutation_arg(
+            f"{win_cfg}:[mode |-> a:b]:NoStaleRelease:D" + r":\logs\mut.log"
+        )
+        self.assertEqual(cfg_s, win_cfg)
+        self.assertEqual(toggle_s, "[mode |-> a:b]")
+        self.assertEqual(inv_s, "NoStaleRelease")
+        self.assertTrue(str(log_s).endswith("mut.log"))
+
+        cfg_p2, toggle_p2, inv_p2, log_p2 = collect_tlc_results._parse_mutation_arg(
+            "Model_Buggy.cfg:[x |-> 1:2]:NoBad:/tmp/mut.log"
+        )
+        self.assertEqual(cfg_p2, "Model_Buggy.cfg")
+        self.assertEqual(toggle_p2, "[x |-> 1:2]")
+        self.assertEqual(inv_p2, "NoBad")
+        self.assertEqual(log_p2.as_posix(), "/tmp/mut.log")
+
+        tla_with_wrapper = """
+---- MODULE WrapperTest ----
+CONSTANTS Actors, EnableGuard, FixEpochRace
+VARIABLE x
+Init == x = 0
+InnerStep == x' = 1
+UnwiredWrapper == InnerStep
+DeadLeaf == x' = 2
+Next == InnerStep
+Spec == Init /\\ [][Next]_x
+====
+"""
+        cfg_txt = "SPECIFICATION Spec\n"
+        unused = run_tlc.find_unreferenced_tla_actions(tla_with_wrapper, cfg_txt)
+        self.assertIn("DeadLeaf", unused)
+        self.assertIn("UnwiredWrapper", unused)
+        self.assertNotIn("Spec", unused)
+        self.assertNotIn("Init", unused)
+
+        self.assertEqual(
+            run_tlc.find_tla_defense_toggles(tla_with_wrapper),
+            ["EnableGuard", "FixEpochRace"],
+        )
+        cfg_partial = "SPECIFICATION Spec\nCONSTANTS\n    EnableGuard = FALSE\n    FixEpochRace = TRUE\n"
+        self.assertEqual(
+            run_tlc.find_unmutated_tla_toggles(tla_with_wrapper, [cfg_partial]),
+            ["FixEpochRace"],
+        )
+        cfg_fix = "SPECIFICATION Spec\nCONSTANTS\n    EnableGuard = TRUE\n    FixEpochRace = FALSE\n"
+        self.assertEqual(
+            run_tlc.find_unmutated_tla_toggles(tla_with_wrapper, [cfg_partial, cfg_fix]),
+            [],
+        )
+
+    def test_collect_tlc_results_fail_closed_and_preserve_plausibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pos_log = tmp_path / "pos.log"
+            mut_log = tmp_path / "mut.log"
+            out_json = tmp_path / "bundle.json"
+
+            pos_log.write_text(
+                "Model checking completed. No error has been found.\n"
+                "10 states generated, 5 distinct states found\n"
+                "The depth of the complete state graph search is 2\n"
+                "<Acquire line 1, col 1 to line 2, col 2 of module M>: 5:5\n",
+                encoding="utf-8",
+            )
+            mut_log.write_text(
+                "Model checking completed. No error has been found.\n"
+                "10 states generated, 5 distinct states found\n",
+                encoding="utf-8",
+            )
+
+            proc_fail = subprocess.run(
+                [
+                    sys.executable,
+                    str(AUDIT_SCRIPTS / "collect_tlc_results.py"),
+                    "--model-id",
+                    "M",
+                    "--spec",
+                    "M.tla",
+                    "--positive-log",
+                    str(pos_log),
+                    "--mutation",
+                    f"M_Buggy.cfg:EnableGuard = FALSE:NoBad:{mut_log}",
+                    "--output",
+                    str(out_json),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_fail.returncode, 2)
+
+            existing_model = {
+                "mutations": [
+                    {
+                        "config": "M_Buggy.cfg",
+                        "toggle": "EnableGuard = FALSE",
+                        "expected_invariant": "NoBad",
+                        "actual_invariant": "NoBad",
+                        "killed": True,
+                        "plausibility_checked": True,
+                    }
+                ]
+            }
+            new_model = {
+                "mutations": [
+                    {
+                        "config": "M_Buggy.cfg",
+                        "toggle": "EnableGuard = FALSE",
+                        "expected_invariant": "NoBad",
+                        "actual_invariant": "NoBad",
+                        "killed": True,
+                        "plausibility_checked": False,
+                    }
+                ]
+            }
+            collect_tlc_results.merge_preserved_plausibility(existing_model, new_model)
+            self.assertTrue(new_model["mutations"][0]["plausibility_checked"])
+
+    def test_render_audit_report_split_size_and_fail_closed_gates(self) -> None:
+        render_lines = len((AUDIT_SCRIPTS / "render_audit_report.py").read_text(encoding="utf-8").splitlines())
+        tmpl_lines = len((AUDIT_SCRIPTS / "audit_report_template.py").read_text(encoding="utf-8").splitlines())
+        self.assertLess(render_lines, 800)
+        self.assertLess(tmpl_lines, 800)
+
+        pass_bundle = json.loads((EXAMPLES_DIR / "minimal-pass-bundle.json").read_text(encoding="utf-8"))
+        res_pass = render_audit_report.normalize_bundle(
+            copy.deepcopy(pass_bundle),
+            repo_roots=[str(AUDIT_DIR)],
+            reject_abs_paths=True,
+        )
+        self.assertTrue(res_pass["computed"]["gate_passed"], res_pass["computed"]["fidelity_gap_details"])
+
+        # Malformed anchor without :line must fail closed even without repo_roots
+        no_line = copy.deepcopy(pass_bundle)
+        no_line["nodes"][0]["anchors"][0]["file"] = "examples/sample_lease.py"
+        res_noline = render_audit_report.normalize_bundle(no_line)
+        self.assertFalse(res_noline["computed"]["gate_passed"])
+        self.assertGreater(res_noline["computed"]["drift_count"], 0)
+
+        malformed = copy.deepcopy(pass_bundle)
+        malformed["smt_proofs"][0]["anchors"] = ["bad :: anchor"]
+        res_bad_anchor = render_audit_report.normalize_bundle(malformed)
+        self.assertFalse(res_bad_anchor["computed"]["gate_passed"])
+        self.assertGreater(res_bad_anchor["computed"]["drift_count"], 0)
+
+        # atomicity assumption without handoff must fail closed
+        missing_handoff = copy.deepcopy(pass_bundle)
+        del missing_handoff["assumptions"][0]["handoff"]
+        res_handoff = render_audit_report.normalize_bundle(missing_handoff, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_handoff["computed"]["gate_passed"])
+        self.assertTrue(
+            any("handoff" in g for g in res_handoff["computed"]["fidelity_gap_details"]),
+            res_handoff["computed"]["fidelity_gap_details"],
+        )
+
+        # Minimal fail fixture must fail Gate=ATTENTION
+        fail_bundle = json.loads((EXAMPLES_DIR / "minimal-fail-bundle.json").read_text(encoding="utf-8"))
+        res_fail = render_audit_report.normalize_bundle(
+            fail_bundle,
+            repo_roots=[str(AUDIT_DIR)],
+            reject_abs_paths=True,
+        )
+        self.assertFalse(res_fail["computed"]["gate_passed"])
+        self.assertGreater(res_fail["computed"]["abs_path_leaks"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

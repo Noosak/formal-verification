@@ -5,9 +5,9 @@ plugins, skill bundles, and formal audit artifacts.
 
 Checks for:
   - Forbidden local artifacts (venvs/, .venv/, __pycache__/, *.token, .env, private keys)
-  - Hardcoded local user paths (drive-letter paths, home directory paths)
-  - Hardcoded RFC1918 LAN IPs
-  - Machine-specific container/VM distro pins or leaked token patterns
+  - Hardcoded local user paths (drive-letter, home-directory, or URL-encoded file paths)
+  - Hardcoded RFC1918 LAN IPs and URL embedded credentials
+  - Machine-specific container/VM distro pins or leaked API/token prefixes
   - Optional project/platform decoupling checks on SKILL.md and rules/*.md
 
 Usage:
@@ -35,25 +35,32 @@ TEXT_EXTENSIONS = {
     ".md", ".json", ".py", ".ps1", ".sh", ".toml", ".txt", ".yaml", ".yml",
     ".tla", ".cfg", ".smt2", ".js", ".ts", ".html", ".css", ".gitignore",
 }
+EXTENSIONLESS_TEXT_NAMES = {"Makefile", "Dockerfile", "Jenkinsfile", ".gitignore", "LICENSE"}
 
 DECOUPLING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PLATFORM_COUPLING", re.compile(r"\b(?:wsl|wsl\.exe|ubuntu|powershell|pwsh|git\s+bash)\b", re.IGNORECASE)),
 )
 CONTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("WIN_ABS_PATH", re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][A-Za-z0-9._\\/\-]+")),
+    ("WIN_URL_ABS_PATH", re.compile(r"(?:file:///[A-Za-z]|[A-Za-z]%3[Aa](?:%5[Cc]|%2[Ff]))[^\s\"'<>|]+")),
     ("UNIX_HOME_PATH", re.compile(r"(?<![A-Za-z0-9_])/(?:home|Users)/[A-Za-z0-9._-]+/[^\s\"'<>|]+")),
     ("LAN_IPV4", re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")),
     ("WSL_DISTRO_PIN", re.compile(r"\bUbuntu-\d{2}\.\d{2}\b")),
     ("SECRET_KEY_HDR", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("TOKEN_PREFIX", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,})\b")),
+    ("BASIC_AUTH_URL", re.compile(r"https?://[^/\s:@\"'<>]+:[^/\s:@\"'<>]+@[^\s\"'<>]+")),
+    (
+        "TOKEN_PREFIX",
+        re.compile(
+            r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[our]_[A-Za-z0-9]{20,}|"
+            r"glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|"
+            r"xox[baprs]-[A-Za-z0-9-]{10,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,})\b"
+        ),
+    ),
 )
 
-# Intentional negative test fixtures that demonstrate leak detection.
+# Strictly exempt only the intentional negative JSON fixture demonstrating leak detection.
 DEFAULT_ALLOW_PATHS = {
     "examples/minimal-fail-bundle.json",
-    "scripts/preflight_sanitize.py",
-    "scripts/export_publish_bundle.py",
-    "skills/arch-boundary-audit/scripts/render_audit_report.py",
 }
 
 
@@ -89,6 +96,26 @@ def _git_unignored_files(root: Path) -> list[Path] | None:
         if p.is_file():
             files.append(p)
     return sorted(files)
+
+
+def _is_scannable_file(item: Path) -> tuple[bool, bool]:
+    """Return `(should_scan_text, check_crlf_shell)` for a candidate file."""
+    suffix = item.suffix.lower()
+    if suffix == ".sh":
+        return True, True
+    if suffix in TEXT_EXTENSIONS or item.name in EXTENSIONLESS_TEXT_NAMES:
+        return True, False
+    if suffix == "":
+        try:
+            with item.open("rb") as fh:
+                head = fh.read(256)
+        except OSError:
+            return True, False
+        if head.startswith(b"#!"):
+            first_line = head.splitlines()[0]
+            is_shell = any(tok in first_line for tok in (b"/sh", b"/bash", b"/zsh", b"env sh", b"env bash"))
+            return True, is_shell
+    return False, False
 
 
 def scan_root(
@@ -143,7 +170,8 @@ def scan_root(
                 findings.append(f"FORBIDDEN_FILE: {rel}")
                 break
 
-        if item.suffix.lower() == ".sh":
+        scannable, check_crlf = _is_scannable_file(item)
+        if check_crlf:
             try:
                 if b"\r\n" in item.read_bytes():
                     findings.append(f"CRLF_SHELL_SCRIPT: {rel}")
@@ -153,7 +181,7 @@ def scan_root(
         if any(rel.endswith(allowed) for allowed in allow_rel):
             continue
 
-        if item.suffix.lower() not in TEXT_EXTENSIONS and item.name not in (".gitignore", "LICENSE"):
+        if not scannable:
             continue
 
         try:

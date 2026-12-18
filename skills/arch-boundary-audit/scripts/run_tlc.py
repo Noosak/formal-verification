@@ -44,6 +44,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from collect_tlc_results import (  # noqa: E402
+    merge_preserved_plausibility,
     parse_mutation_tlc_log,
     parse_positive_tlc_log,
 )
@@ -130,6 +131,7 @@ def _run_tool(
     args: list[str],
     cwd: Path,
     heap_mb: int | None = None,
+    timeout_sec: float | None = 300.0,
 ) -> tuple[int, str]:
     if engine.mode == "java_jar":
         assert engine.java_exe and engine.jar_path
@@ -138,6 +140,12 @@ def _run_tool(
         if heap_mb and heap_mb > 0:
             cmd.append(f"-Xmx{heap_mb}m")
         cmd.extend(["-cp", engine.jar_path, main_cls, *args])
+    else:
+        exe = engine.sany_exe if tool == "sany" else engine.tlc_exe
+        assert exe
+        cmd = [*engine.cmd_prefix, exe, *args]
+
+    try:
         proc = subprocess.run(
             cmd,
             cwd=str(cwd),
@@ -146,33 +154,30 @@ def _run_tool(
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=timeout_sec if timeout_sec and timeout_sec > 0 else None,
             check=False,
         )
         return proc.returncode, proc.stdout
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout if isinstance(exc.stdout, str) else ""
+        return 124, f"{partial}\nERROR: {tool} timed out after {timeout_sec}s".strip()
 
-    exe = engine.sany_exe if tool == "sany" else engine.tlc_exe
-    assert exe
-    cmd = [*engine.cmd_prefix, exe, *args]
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    return proc.returncode, proc.stdout
+
+_CFG_PREFIX_RE = re.compile(r"^(?P<cfg>(?:[A-Za-z]:[\\/])?[^:]+):(?P<rest>.+)$")
+_INV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _parse_mutation_spec(raw: str) -> tuple[Path, str, str]:
-    parts = raw.split(":", 2)
-    if len(parts) != 3:
-        raise ValueError(
-            f"invalid --mutation '{raw}', expected 'Config.cfg:ToggleDesc:ExpectedInvariant'"
-        )
-    return Path(parts[0].strip()), parts[1].strip(), parts[2].strip()
+    m = _CFG_PREFIX_RE.match(raw.strip())
+    if m and ":" in m.group("rest"):
+        toggle, inv = m.group("rest").rsplit(":", 1)
+        toggle_s = toggle.strip()
+        inv_s = inv.strip()
+        if toggle_s and _INV_NAME_RE.match(inv_s):
+            return Path(m.group("cfg").strip()), toggle_s, inv_s
+    raise ValueError(
+        f"invalid --mutation '{raw}', expected 'Config.cfg:ToggleDesc:ExpectedInvariant'"
+    )
 
 
 _TLA_TOP_DECL_RE = re.compile(
@@ -193,6 +198,7 @@ _CFG_ROOT_DIRECTIVES = {
 _CFG_OTHER_DIRECTIVES = {"CONSTANT", "CONSTANTS", "CHECK_DEADLOCK"}
 _IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _ACTION_TRANSITION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*'|\bUNCHANGED\b")
+_TEMPORAL_OP_RE = re.compile(r"\[\]\s*\[|\[\]\s*<<|<>|~>")
 
 
 def _strip_tla_comments_and_strings(text: str, strip_strings: bool = True) -> str:
@@ -355,7 +361,7 @@ def _parse_cfg_roots(cfg_text: str) -> set[str]:
 
 
 def find_unreferenced_tla_actions(spec_text: str, cfg_text: str) -> list[str]:
-    """Return top-level TLA+ action operators unreachable from Spec/Next/.cfg roots."""
+    """Return top-level TLA+ action/wrapper operators unreachable from Spec/Next/.cfg roots."""
     ops = _parse_tla_top_level_ops(spec_text)
     if not ops:
         return []
@@ -366,6 +372,12 @@ def find_unreferenced_tla_actions(spec_text: str, cfg_text: str) -> list[str]:
         if root in ops and root not in reachable:
             reachable.add(root)
             queue.append(root)
+    callers: dict[str, set[str]] = {name: set() for name in ops}
+    for caller, body in ops.items():
+        for tok in _IDENT_RE.findall(body):
+            if tok in ops and tok != caller:
+                callers[tok].add(caller)
+
     while queue:
         cur = queue.popleft()
         for tok in _IDENT_RE.findall(ops[cur]):
@@ -377,11 +389,79 @@ def find_unreferenced_tla_actions(spec_text: str, cfg_text: str) -> list[str]:
                 if sub in ops and sub not in reachable:
                     reachable.add(sub)
                     queue.append(sub)
-    return [
+
+    # Identify direct action operators (excluding temporal spec wrappers), then propagate to wrappers.
+    temporal_ops = {name for name, body in ops.items() if _TEMPORAL_OP_RE.search(body)}
+    action_ops: set[str] = {
         op_name
         for op_name, op_body in ops.items()
-        if op_name not in reachable and _ACTION_TRANSITION_RE.search(op_body)
+        if op_name not in temporal_ops and _ACTION_TRANSITION_RE.search(op_body)
+    }
+    act_q = deque(action_ops)
+    while act_q:
+        callee = act_q.popleft()
+        for caller in callers.get(callee, ()):
+            if caller not in action_ops and caller not in temporal_ops:
+                action_ops.add(caller)
+                act_q.append(caller)
+
+    return [op_name for op_name in ops if op_name not in reachable and op_name in action_ops]
+
+
+_CONST_DECL_START_RE = re.compile(r"^CONSTANTS?\b(.*)$")
+_DEFENSE_TOGGLE_RE = re.compile(r"^(?:Enable|Fix)[A-Za-z0-9_]*$")
+
+
+def find_tla_defense_toggles(spec_text: str) -> list[str]:
+    """Return declared `Enable*` / `Fix*` constants inside a `.tla` module."""
+    cleaned = _strip_tla_comments_and_strings(spec_text, strip_strings=True)
+    body_text = _extract_tla_module_body(cleaned)
+    toggles: list[str] = []
+    seen: set[str] = set()
+    in_const = False
+
+    for line in body_text.splitlines():
+        if line and not line[0].isspace():
+            m_const = _CONST_DECL_START_RE.match(line)
+            if m_const:
+                in_const = True
+                chunk = m_const.group(1)
+            elif _TLA_TOP_DECL_RE.match(line) or _match_top_level_op(line) or "==" in line:
+                in_const = False
+                continue
+            else:
+                in_const = False
+                continue
+        elif in_const:
+            if "==" in line:
+                in_const = False
+                continue
+            chunk = line
+        else:
+            continue
+
+        for tok in _IDENT_RE.findall(chunk):
+            if _DEFENSE_TOGGLE_RE.match(tok) and tok not in seen:
+                seen.add(tok)
+                toggles.append(tok)
+    return toggles
+
+
+def find_unmutated_tla_toggles(spec_text: str, mutation_cfg_texts: list[str]) -> list[str]:
+    """Return defense toggles not forced `FALSE` in any paired `--mutation` `.cfg`."""
+    toggles = find_tla_defense_toggles(spec_text)
+    if not toggles:
+        return []
+    cleaned_cfgs = [
+        _strip_tla_comments_and_strings(cfg, strip_strings=True)
+        for cfg in mutation_cfg_texts
     ]
+    missing: list[str] = []
+    for toggle in toggles:
+        pat = re.compile(rf"\b{re.escape(toggle)}\s*=\s*FALSE\b")
+        if not any(pat.search(cfg) for cfg in cleaned_cfgs):
+            missing.append(toggle)
+    return missing
 
 
 def main() -> int:
@@ -402,7 +482,7 @@ def main() -> int:
         "--mutation",
         action="append",
         default=[],
-        help="Paired mutation 'Buggy.cfg:ToggleDesc:ExpectedInvariant' (repeatable)",
+        help="Paired mutation 'Config.cfg:ToggleDesc:ExpectedInvariant' (repeatable)",
     )
     parser.add_argument("--jar", help="Explicit path to tla2tools.jar")
     parser.add_argument("--tlc-dir", help="Explicit directory containing tlc and sany")
@@ -410,11 +490,27 @@ def main() -> int:
     parser.add_argument("--workers", default="auto", help="TLC workers for positive run (default: auto)")
     parser.add_argument("--max-parallel", type=int, default=4, help="Parallel _Buggy mutation workers")
     parser.add_argument("--heap-mb", type=int, default=0, help="Optional JVM -Xmx in MiB (0 = JVM default)")
+    parser.add_argument(
+        "--timeout-sec",
+        type=float,
+        default=300.0,
+        help="Per-invocation SANY/TLC timeout in seconds (0 disables; default: 300)",
+    )
     parser.add_argument("--skip-coverage", action="store_true", help="Omit -coverage 1 on positive run")
     parser.add_argument(
         "--allow-unused-ops",
         action="store_true",
         help="Do not fail when unreferenced TLA+ action operators are omitted from Next/Spec",
+    )
+    parser.add_argument(
+        "--allow-unmutated-toggles",
+        action="store_true",
+        help="Do not fail when Enable*/Fix* constants lack a paired FALSE mutation .cfg",
+    )
+    parser.add_argument(
+        "--reset-plausibility",
+        action="store_true",
+        help="Reset preserved plausibility_checked flags when merging into an existing bundle",
     )
     parser.add_argument("--redact-prefix", action="append", default=[], help="Strip local path prefix(es)")
     parser.add_argument("--output", help="Write tla_models[] JSON entry (or merged bundle) to path")
@@ -436,22 +532,49 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    timeout_val = args.timeout_sec if args.timeout_sec and args.timeout_sec > 0 else None
     cwd = spec_path.parent
     model_id = args.model_id or spec_path.stem
     print(f"Using TLA+ engine: {engine.describe()}")
 
-    # 1. SANY syntax check
-    rc_sany, out_sany = _run_tool(engine, "sany", [spec_path.name], cwd=cwd)
+    rc_sany, out_sany = _run_tool(engine, "sany", [spec_path.name], cwd=cwd, timeout_sec=timeout_val)
     if rc_sany != 0:
         print(out_sany, file=sys.stderr)
         print(f"ERROR: SANY syntax check failed for {spec_path.name} (exit {rc_sany})", file=sys.stderr)
         return 2
 
-    # 1b. Static unreferenced TLA+ action operator check
-    unused_actions = find_unreferenced_tla_actions(
-        spec_path.read_text(encoding="utf-8", errors="replace"),
-        cfg_path.read_text(encoding="utf-8", errors="replace"),
-    )
+    spec_text = spec_path.read_text(encoding="utf-8", errors="replace")
+    cfg_text = cfg_path.read_text(encoding="utf-8", errors="replace")
+
+    mut_specs = [_parse_mutation_spec(m) for m in args.mutation]
+    resolved_muts: list[tuple[Path, str, str]] = []
+    mut_cfg_texts: list[str] = []
+    for m_cfg_raw, toggle, expected_inv in mut_specs:
+        m_cfg = m_cfg_raw if m_cfg_raw.is_absolute() else (cwd / m_cfg_raw)
+        if not m_cfg.is_file():
+            m_cfg = m_cfg_raw.resolve()
+        if not m_cfg.is_file():
+            print(f"ERROR: mutation config not found: {m_cfg}", file=sys.stderr)
+            return 1
+        resolved_muts.append((m_cfg, toggle, expected_inv))
+        mut_cfg_texts.append(m_cfg.read_text(encoding="utf-8", errors="replace"))
+
+    unmutated_toggles = find_unmutated_tla_toggles(spec_text, mut_cfg_texts)
+    if unmutated_toggles and not args.allow_unmutated_toggles:
+        print(
+            "ERROR: TLA+ defense toggle(s) missing 1:1 _Buggy.cfg FALSE mutation: "
+            + ", ".join(unmutated_toggles),
+            file=sys.stderr,
+        )
+        return 2
+    if unmutated_toggles:
+        print(
+            "WARNING: Unmutated TLA+ defense toggle(s) allowed via --allow-unmutated-toggles: "
+            + ", ".join(unmutated_toggles),
+            file=sys.stderr,
+        )
+
+    unused_actions = find_unreferenced_tla_actions(spec_text, cfg_text)
     if unused_actions and not args.allow_unused_ops:
         print(
             "ERROR: Unreferenced TLA+ action operator(s) omitted from Next/Spec: "
@@ -466,19 +589,19 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    # 2. Positive exhaustive TLC run
     with tempfile.TemporaryDirectory(prefix=f"tlc-pos-{model_id}-") as tmp_meta:
-        pos_args = [
-            "-cleanup",
-            "-metadir",
-            tmp_meta,
-            "-workers",
-            str(args.workers),
-        ]
+        pos_args = ["-cleanup", "-metadir", tmp_meta, "-workers", str(args.workers)]
         if not args.skip_coverage:
             pos_args.extend(["-coverage", "1"])
         pos_args.extend(["-config", str(cfg_path), spec_path.name])
-        rc_pos, out_pos = _run_tool(engine, "tlc", pos_args, cwd=cwd, heap_mb=args.heap_mb or None)
+        rc_pos, out_pos = _run_tool(
+            engine,
+            "tlc",
+            pos_args,
+            cwd=cwd,
+            heap_mb=args.heap_mb or None,
+            timeout_sec=timeout_val,
+        )
 
     entry = parse_positive_tlc_log(out_pos)
     entry["id"] = model_id
@@ -487,6 +610,7 @@ def main() -> int:
     entry["liveness"] = list(args.liveness)
     entry["nodes"] = list(args.node)
     entry["unused_actions"] = unused_actions
+    entry["unmutated_toggles"] = unmutated_toggles
     entry["mutations"] = []
 
     gate_ok = rc_pos == 0 and entry["status"] == "PASS" and not entry["dead_actions"]
@@ -495,14 +619,8 @@ def main() -> int:
     if rc_pos != 0:
         print(out_pos, file=sys.stderr)
 
-    # 3. Parallel paired _Buggy mutation falsification
-    mut_specs = [_parse_mutation_spec(m) for m in args.mutation]
-
     def _run_mutation(item: tuple[Path, str, str]) -> dict[str, Any]:
-        m_cfg_raw, toggle, expected_inv = item
-        m_cfg = m_cfg_raw if m_cfg_raw.is_absolute() else (cwd / m_cfg_raw)
-        if not m_cfg.is_file():
-            m_cfg = m_cfg_raw.resolve()
+        m_cfg, toggle, expected_inv = item
         with tempfile.TemporaryDirectory(prefix=f"tlc-mut-{m_cfg.stem}-") as mut_meta:
             m_args = [
                 "-cleanup",
@@ -514,7 +632,14 @@ def main() -> int:
                 str(m_cfg),
                 spec_path.name,
             ]
-            _rc_m, out_m = _run_tool(engine, "tlc", m_args, cwd=cwd, heap_mb=args.heap_mb or None)
+            _rc_m, out_m = _run_tool(
+                engine,
+                "tlc",
+                m_args,
+                cwd=cwd,
+                heap_mb=args.heap_mb or None,
+                timeout_sec=timeout_val,
+            )
         return parse_mutation_tlc_log(
             config=m_cfg.name,
             toggle=toggle,
@@ -523,10 +648,10 @@ def main() -> int:
             liveness_props=args.liveness,
         )
 
-    if mut_specs:
-        workers = max(1, min(args.max_parallel, len(mut_specs)))
+    if resolved_muts:
+        workers = max(1, min(args.max_parallel, len(resolved_muts)))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            mut_results = list(pool.map(_run_mutation, mut_specs))
+            mut_results = list(pool.map(_run_mutation, resolved_muts))
         entry["mutations"] = mut_results
         if any(not m["killed"] for m in mut_results):
             gate_ok = False
@@ -546,6 +671,8 @@ def main() -> int:
                     for keep in ("action_anchors", "reachability_witnesses"):
                         if keep in existing and keep not in entry:
                             entry[keep] = existing[keep]
+                    if not args.reset_plausibility:
+                        merge_preserved_plausibility(existing, entry)
                     models[idx] = entry
                     replaced = True
                     break

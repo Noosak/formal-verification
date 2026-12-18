@@ -37,6 +37,9 @@ COVERAGE_ACTION_RE = re.compile(
     r"^<([A-Za-z_][A-Za-z0-9_]*)\s+line\s+\d+,\s+col\s+\d+\s+to\s+line\s+\d+,\s+col\s+\d+\s+of\s+module\s+[^>]+>:\s+(\d+):(\d+)\s*$"
 )
 NO_ERROR_RE = re.compile(r"Model\s+checking\s+completed\.\s+No\s+error\s+has\s+been\s+found\.")
+_ARG_CFG_PREFIX_RE = re.compile(r"^(?P<cfg>(?:[A-Za-z]:[\\/])?[^:]+):(?P<rest>.+)$")
+_ARG_WIN_LOG_SUFFIX_RE = re.compile(r"^(?P<head>.+):(?P<log>[A-Za-z]:[\\/][^:]+)$")
+_ARG_INV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def parse_positive_tlc_log(raw_text: str) -> dict[str, Any]:
@@ -106,13 +109,54 @@ def parse_mutation_tlc_log(
     }
 
 
-def _parse_mutation_arg(spec: str) -> tuple[str, str, str, Path]:
-    parts = spec.split(":", 3)
-    if len(parts) != 4:
-        raise ValueError(
-            f"invalid --mutation '{spec}', expected 'Config.cfg:ToggleDesc:ExpectedInvariant:LogPath'"
+def merge_preserved_plausibility(existing_model: dict[str, Any], new_model: dict[str, Any]) -> None:
+    """Preserve prior plausibility_checked=True when an unchanged killed mutation matches."""
+    prior_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for mut in existing_model.get("mutations") or []:
+        key = (
+            str(mut.get("config", "")).strip(),
+            str(mut.get("toggle", "")).strip(),
+            str(mut.get("expected_invariant", "")).strip(),
         )
-    return parts[0].strip(), parts[1].strip(), parts[2].strip(), Path(parts[3].strip())
+        prior_by_key[key] = mut
+
+    for mut in new_model.get("mutations") or []:
+        key = (
+            str(mut.get("config", "")).strip(),
+            str(mut.get("toggle", "")).strip(),
+            str(mut.get("expected_invariant", "")).strip(),
+        )
+        prev = prior_by_key.get(key)
+        if (
+            prev
+            and prev.get("plausibility_checked") is True
+            and mut.get("killed") is True
+            and prev.get("actual_invariant") == mut.get("actual_invariant")
+        ):
+            mut["plausibility_checked"] = True
+
+
+def _parse_mutation_arg(spec: str) -> tuple[str, str, str, Path]:
+    m = _ARG_CFG_PREFIX_RE.match(spec.strip())
+    if m:
+        cfg_s = m.group("cfg").strip()
+        rest = m.group("rest")
+        m_win_log = _ARG_WIN_LOG_SUFFIX_RE.match(rest)
+        if m_win_log:
+            head, log_s = m_win_log.group("head"), m_win_log.group("log").strip()
+        elif ":" in rest:
+            head, log_raw = rest.rsplit(":", 1)
+            log_s = log_raw.strip()
+        else:
+            head, log_s = "", ""
+        if ":" in head and log_s:
+            toggle, inv = head.rsplit(":", 1)
+            toggle_s, inv_s = toggle.strip(), inv.strip()
+            if toggle_s and _ARG_INV_NAME_RE.match(inv_s):
+                return cfg_s, toggle_s, inv_s, Path(log_s)
+    raise ValueError(
+        f"invalid --mutation '{spec}', expected 'Config.cfg:ToggleDesc:ExpectedInvariant:LogPath'"
+    )
 
 
 def main() -> int:
@@ -146,17 +190,19 @@ def main() -> int:
         default=[],
         help="Mutation spec 'Config.cfg:ToggleDesc:ExpectedInvariant:LogPath' (repeatable)",
     )
+    parser.add_argument("--redact-prefix", action="append", default=[], help="Strip local path prefix(es)")
     parser.add_argument(
-        "--redact-prefix",
-        action="append",
-        default=[],
-        help="Strip local path prefix(es) from emitted JSON",
+        "--reset-plausibility",
+        action="store_true",
+        help="Reset preserved plausibility_checked flags when merging into an existing bundle",
+    )
+    parser.add_argument(
+        "--allow-fail",
+        action="store_true",
+        help="Return exit code 0 even if TLC positive check fails, dead actions exist, or a mutation survived",
     )
     parser.add_argument("--output", required=True, help="Output JSON file path")
-    parser.add_argument(
-        "--merge-into",
-        help="Optional existing audit-bundle.json to upsert this model entry into",
-    )
+    parser.add_argument("--merge-into", help="Optional existing audit-bundle.json to upsert this model entry into")
     args = parser.parse_args()
 
     pos_text = Path(args.positive_log).read_text(encoding="utf-8", errors="replace")
@@ -190,6 +236,8 @@ def main() -> int:
                 for preserve_key in ("action_anchors", "reachability_witnesses"):
                     if preserve_key in existing and preserve_key not in entry:
                         entry[preserve_key] = existing[preserve_key]
+                if not args.reset_plausibility:
+                    merge_preserved_plausibility(existing, entry)
                 models[idx] = entry
                 replaced = True
                 break
@@ -200,13 +248,18 @@ def main() -> int:
         out_path.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     killed = sum(1 for m in entry["mutations"] if m["killed"])
+    gate_ok = (
+        entry["status"] == "PASS"
+        and not entry["dead_actions"]
+        and all(m["killed"] for m in entry["mutations"])
+    )
     print(
         f"Collected {entry['id']} | status={entry['status']} | "
         f"states={entry['generated_states']:,} ({entry['distinct_states']:,} distinct, depth={entry['diameter']}) | "
         f"coverage={entry['coverage_checked']} (actions={entry['actions_covered']}, dead={len(entry['dead_actions'])}) | "
         f"mutations={killed}/{len(entry['mutations'])}"
     )
-    return 0
+    return 0 if (gate_ok or args.allow_fail) else 2
 
 
 if __name__ == "__main__":

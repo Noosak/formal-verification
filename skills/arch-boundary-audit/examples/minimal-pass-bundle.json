@@ -48,6 +48,7 @@
       "category": "atomicity",
       "statement": "acquire checks owner/MAX_GEN and increments gen atomically in one critical section.",
       "evidence": "examples/sample_lease.py:13..18",
+      "handoff": "N/A (single-threaded reference fixture; concurrent ports require mutex + loom test)",
       "status": "backed"
     },
     {

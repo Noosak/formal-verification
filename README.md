@@ -9,9 +9,10 @@ A portable AI coding agent plugin (Agent Skills / Antigravity compatible) provid
    - `smt-proof-z3`: Practical Z3 `QF_BV` / `QF_LIA` / `QF_AUFBV` theorem templates.
    - `protocol-model-checking`: TLA+/TLC, Rust `loom`/`proptest`/`kani`, and C `cbmc` workflows.
 3. **Zero-Dependency Audit Tooling** (`skills/arch-boundary-audit/scripts/`):
-   - `run_tlc.py`: Cross-platform SANY + TLC (`-coverage 1`) + parallel `*_Buggy.cfg` runner (works directly with Java + `tla2tools.jar` or `tlc` in `PATH`, no OS shell wrappers required) emitting `tla_models[]` JSON directly.
-   - `collect_tlc_results.py`: Parses existing SANY/TLC logs into structured `tla_models[]` JSON fragments.
-   - `render_audit_report.py`: Validates `audit-bundle.json`, verifies source anchors (`--repo-root`), blocks leaked absolute local paths (`--reject-abs-paths`), parses TLC invariant/liveness/deadlock traces, and renders a single-file interactive HTML review report.
+   - `run_tlc.py`: Cross-platform SANY + TLC (`-coverage 1`, bounded `--timeout-sec`, static `1:1` `Enable*`/`Fix*` mutation enforcement) + parallel `*_Buggy.cfg` runner (works directly with Java + `tla2tools.jar` or `tlc` in `PATH`, no shell wrappers required) emitting `tla_models[]` JSON directly.
+   - `collect_tlc_results.py`: Fail-closed parser converting existing SANY/TLC logs into structured `tla_models[]` JSON fragments.
+   - `render_audit_report.py` + `audit_report_template.py`: Validates `audit-bundle.json`, strictly verifies `file:line` source anchors (`--repo-root`) and required `handoff` fields, blocks leaked local/URL-encoded paths (`--reject-abs-paths`), parses TLC traces, and renders a single-file interactive HTML review report.
+4. **Automated Self-Tests (`tests/`)**: `python3 -m unittest discover -s tests -v` covering `z3_mcp_server.py`, `preflight_sanitize.py`, `run_tlc.py`, `collect_tlc_results.py`, and `render_audit_report.py`.
 
 ## Quick Setup (Cross-Platform: macOS / Linux / Windows)
 

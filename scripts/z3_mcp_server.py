@@ -11,6 +11,27 @@ def _clamp_timeout(timeout_ms: int) -> int:
     return max(100, min(int(timeout_ms), 60000))
 
 
+def _parse_int(val: Any, field_name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{field_name} must be an integer, got bool")
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be an integer: {exc}") from exc
+
+
+def _parse_bool(val: Any, field_name: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        lowered = val.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    raise ValueError(f"{field_name} must be a boolean, got {val!r}")
+
+
 def _format_model(model: z3.ModelRef) -> dict[str, str]:
     out: dict[str, str] = {}
     for decl in model.decls():
@@ -62,9 +83,10 @@ def _prove_single(
         if vac_res == z3.sat and return_witness:
             vacuity_witness = _format_model(vac_solver.model())
 
+    # Isolate property_smt2 on its own lines so trailing SMT `;` comments never swallow `))`.
     negated_script = (
         f"{declarations_and_assumptions_smt2}\n"
-        f"(assert (not {property_smt2}))\n"
+        f"(assert (not\n{property_smt2}\n))\n"
     )
     proof_solver = _build_solver(t_ms)
     try:
@@ -184,6 +206,16 @@ def prove_batch(
     results: list[dict[str, Any]] = []
     proved = 0
     for idx, item in enumerate(theorems):
+        if not isinstance(item, dict):
+            results.append(
+                {
+                    "id": f"T{idx + 1}",
+                    "verdict": "PARSE_ERROR",
+                    "error": "theorem entry must be a mapping/object",
+                }
+            )
+            continue
+
         tid = str(item.get("id") or f"T{idx + 1}")
         decls = item.get("declarations_and_assumptions_smt2")
         prop = item.get("property_smt2")
@@ -196,12 +228,21 @@ def prove_batch(
                 }
             )
             continue
+
+        try:
+            t_ms = _parse_int(item.get("timeout_ms", default_timeout_ms), "timeout_ms")
+            vac_flag = _parse_bool(item.get("check_vacuity", check_vacuity), "check_vacuity")
+            wit_flag = _parse_bool(item.get("return_witness", return_witness), "return_witness")
+        except ValueError as exc:
+            results.append({"id": tid, "verdict": "PARSE_ERROR", "error": str(exc)})
+            continue
+
         res = _prove_single(
             declarations_and_assumptions_smt2=decls,
             property_smt2=prop,
-            timeout_ms=int(item.get("timeout_ms", default_timeout_ms)),
-            check_vacuity=bool(item.get("check_vacuity", check_vacuity)),
-            return_witness=bool(item.get("return_witness", return_witness)),
+            timeout_ms=t_ms,
+            check_vacuity=vac_flag,
+            return_witness=wit_flag,
         )
         res["id"] = tid
         if res.get("verdict") == "PROVED":

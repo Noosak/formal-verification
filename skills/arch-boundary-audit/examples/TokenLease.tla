@@ -34,16 +34,12 @@ ForceReclaim ==
 
 Release(a) ==
     /\ heldGen[a] > 0
-    /\ IF EnableGuard
-       THEN /\ IF owner = a /\ heldGen[a] = gen
-               THEN owner' = "FREE"
-               ELSE UNCHANGED owner
-            /\ UNCHANGED staleReleaseSeen
-       ELSE /\ IF owner # "FREE"
-               THEN /\ owner' = "FREE"
-                    /\ staleReleaseSeen' = (staleReleaseSeen \/ (heldGen[a] # gen) \/ (owner # a))
-               ELSE /\ UNCHANGED owner
-                    /\ UNCHANGED staleReleaseSeen
+    /\ LET guardOk == IF EnableGuard
+                      THEN (owner = a /\ heldGen[a] = gen)
+                      ELSE (owner # "FREE")
+           isStale == (heldGen[a] # gen) \/ (owner # a)
+       IN /\ IF guardOk THEN owner' = "FREE" ELSE UNCHANGED owner
+          /\ staleReleaseSeen' = (staleReleaseSeen \/ (guardOk /\ isStale))
     /\ heldGen' = [heldGen EXCEPT ![a] = 0]
     /\ UNCHANGED gen
 

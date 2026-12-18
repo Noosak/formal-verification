@@ -153,6 +153,8 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Outermost entry/wrapper/decorator vs. internal helper | **MUST route** modeled calls through the outermost entry/wrapper so wrapper drops or pre-checks are never bypassed. |
 | Completion-dependent state resets, async `await`, queue push/pop, RPC/packet send/receive, callback registration vs. firing | **MUST split** submit and completion into distinct actions and model message loss/reordering/partial failure. |
 | State persistence vs. external notification / reply | **MUST split** so crash/restart can occur in between. |
+| Multi-step `k/N` initialization vs. partial-init failure | **MUST model** mid-init failure/cancellation unwinding steps `1..k-1` in reverse without clobbering active sibling instances. |
+| Decoupled IPC / device-host version or capability negotiation | **MUST model** version/capability mismatch and unknown-field/TLV ingress with fail-closed rejection (never silent misinterpretation). |
 | Timeout, cancellation, error return, reset/reconfig | **MUST model** on equal footing with the happy path. |
 | Payload bytes, logging/metrics, unrelated pure helpers | **Abstract away** (or group via `SYMMETRY`) to prevent state explosion without shrinking concurrency. |
 
@@ -408,10 +410,10 @@ missing, and never emit `PASSED` when any check was skipped under an explicit op
   a non-empty `sat_witness`, and at least one non-empty `file:line` anchor.
 - **TLA+ Fidelity**: Every TLA+ model requires `status: "PASS"`, `distinct_states > 1`,
   `coverage_checked: true` with zero `dead_actions`, at least one non-`TypeOK` safety
-  invariant, backed/contract `assumptions` (zero `unbacked`/`drift`; optional `handoff`
-  metadata is backward-compatible with `render_audit_report.py`), complete
-  `action_anchors` (`file` + `atomicity_note`, zero `drift`), reachable
-  `reachability_witnesses`, and paired `_Buggy` mutation(s) where
+  invariant, backed/contract `assumptions` (zero `unbacked`/`drift`; entries with
+  `category` in `atomicity`/`abstraction` MUST provide a non-empty `handoff` for the
+  lower-level verifier), complete `action_anchors` (`path:line` + `atomicity_note`, zero
+  `drift`), reachable `reachability_witnesses`, and paired `_Buggy` mutation(s) where
   `actual_invariant == expected_invariant`, a counterexample trace is attached, and
   `plausibility_checked: true`.
 
