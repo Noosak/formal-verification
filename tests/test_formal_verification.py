@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -86,8 +87,11 @@ class FormalVerificationSelfTest(unittest.TestCase):
             ):
                 self.assertIn(tag, joined, f"missing expected preflight finding {tag} in:\n{joined}")
 
-    @unittest.skipIf(z3_mcp_server is None, "z3-solver / mcp not installed in current Python")
     def test_z3_mcp_server_comment_and_batch_isolation(self) -> None:
+        if z3_mcp_server is None:
+            if os.environ.get("FV_REQUIRE_Z3_MCP") == "1":
+                self.fail("z3_mcp_server could not be imported while FV_REQUIRE_Z3_MCP=1 (use plugin venv python)")
+            self.skipTest("z3-solver / mcp not installed in current Python")
         assert z3_mcp_server is not None
         res_comment = z3_mcp_server.prove_property(
             "(declare-const x (_ BitVec 8))\n(assert (bvult x (_ bv10 8)))",
@@ -307,6 +311,29 @@ Spec == Init /\\ [][Next]_x
         )
         self.assertFalse(res_fail["computed"]["gate_passed"])
         self.assertGreater(res_fail["computed"]["abs_path_leaks"], 0)
+
+    def test_repo_budgets_and_lf_hygiene(self) -> None:
+        self.assertTrue((REPO_ROOT / "CONTRIBUTING.md").is_file())
+        hook_path = REPO_ROOT / ".githooks" / "pre-commit"
+        self.assertTrue(hook_path.is_file())
+        self.assertNotIn(b"\r\n", hook_path.read_bytes())
+        verify_py = REPO_ROOT / "scripts" / "verify_plugin.py"
+        self.assertTrue(verify_py.is_file())
+        self.assertNotIn(b"\r\n", verify_py.read_bytes())
+
+        skip_dirs = {".git", ".venv", "venvs", "__pycache__"}
+        for p in sorted(REPO_ROOT.rglob("*")):
+            if not p.is_file() or any(part in skip_dirs for part in p.parts):
+                continue
+            rel = p.relative_to(REPO_ROOT).as_posix()
+            if p.suffix.lower() in {".md", ".py", ".sh", ".json", ".toml", ".tla", ".cfg"}:
+                self.assertNotIn(b"\r\n", p.read_bytes(), f"CRLF line endings found in {rel}")
+            if p.suffix.lower() == ".md":
+                for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                    self.assertLess(len(line), 600, f"Markdown line >= 600 chars: {rel}:{lineno}")
+            elif p.suffix.lower() == ".py":
+                line_count = len(p.read_text(encoding="utf-8").splitlines())
+                self.assertLess(line_count, 800, f"Python file >= 800 lines: {rel}")
 
 
 if __name__ == "__main__":

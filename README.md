@@ -52,9 +52,16 @@ python3 skills/arch-boundary-audit/scripts/render_audit_report.py \
   --reject-abs-paths
 ```
 
-## Pre-Release Sanitization Check
+## Pre-Release Sanitization & Update Gate
 
-Before publishing or sharing plugins or audit reports, run:
+Enable the tracked pre-commit verification hook once (`CONTRIBUTING.md` enforces `.md` line/length budgets, strict LF endings, Z3 venv tests with zero skips, golden HTML fixture validation, and sanitization):
+
+```bash
+python3 scripts/verify_plugin.py --install-hooks
+python3 scripts/verify_plugin.py
+```
+
+Or run the sanitization check standalone:
 
 ```bash
 python3 scripts/preflight_sanitize.py --root . --check-skill-decoupling
