@@ -36,7 +36,12 @@ Turn boundary contracts into executable zero-violation checks across both atomic
 4. **Intra-Node Cohesion, Anti-Umbrella & Anti-Collapsing**:
    - Reject catch-all umbrella interfaces/files (`*common*`, `*misc*`), horizontal multi-backend conditional monoliths (`1 backend <-> 1 dedicated unit` under a thin facade), domain parsers pushed into declarative composition roots, pass-through re-export laundering, and global mutable callback hooks.
    - Enforce `1:1` Extract-and-Retire uniqueness (delete superseded copies across splits or lock unavoidable mirrors with compile-time equality asserts).
-5. **Orthogonality & Compatibility Discipline**: Keep control planes and fixed pre-allocated data-plane rings orthogonal, keep local monotonic clocks isolated from wall-clock jumps and unaligned remote clocks, forbid silent drops on discrete control channels (require counted drops on lossy rings), preserve structured error taxonomies across IPC/FFI boundaries without silent discards, and enforce **3-tier compatibility** (delete co-deployed internal shims; version/capability negotiation + fail-closed mismatch on decoupled IPC/wire peers; atomic headers on durable storage).
+5. **Orthogonality, Compatibility & `1-to-N` Scaling Discipline**:
+   - Keep control planes and fixed pre-allocated data-plane rings orthogonal (buffered reads + burst writes with mandatory `flush-before-idle`).
+   - Declare explicit `1-to-N` execution topology (`Reactor(M)` or `BoundedPool(M)` + cached OS handles), banning unbounded `Theta(N)` thread-per-entity or per-op handle reopen.
+   - Use `0-Hz` event-driven idle cancellation with symmetric R/W deadlines, and keep local monotonic clocks isolated from wall-clock jumps and unaligned remote clocks.
+   - Forbid silent drops on discrete control channels, expose lock-free atomic boundary counters (`drops`, `rejects`, `timeouts`, `panics`), and preserve structured error taxonomies across IPC/FFI boundaries without silent discards.
+   - Enforce **3-tier compatibility** (delete co-deployed internal shims; version/capability negotiation + fail-closed mismatch on decoupled IPC/wire peers; atomic headers on durable storage).
 6. **Execution-Context, Teardown-Drain & Wrapper Completeness**: Enforce transitive context compatibility (ISR/atomic/held-lock callers never reach blocking work), `Stop -> Cancel -> Bounded Drain/Join -> Free` teardown ordering, epoch fencing on reusable slots/handles, explicit wrapper forwarding, exhaustive variant dispatch, and `>= 1` production caller per defended hook.
 7. **Artifact, Conditional-Profile, Diff-to-Gate & Scanner Soundness**:
    - Verify minimal-profile resolved dependency graphs exclude optional heavy/lower packages and keep minimal entrypoints/help consistent.
@@ -49,7 +54,7 @@ Turn boundary contracts into executable zero-violation checks across both atomic
 
 ## 2. Pillar 2 — Invariant, Bounds & Contract Gate (Z3 SMT)
 
-Verify arithmetic, monotonic deadline/wrap safety (local monotonic clocks isolated from wall-clock/remote domains), ingress `offset + len` bounds, admission (`Advertised(s) => Admissible(s)` across negotiated granularities), two-sided guard exactness, idempotent triggers, hysteresis (`enter != exit`), `RetryBudget`, and codec equivalence:
+Verify arithmetic, monotonic deadline/wrap safety (local monotonic clocks isolated from wall-clock/remote domains), ingress `offset + len` bounds, admission (`Advertised(s) => Admissible(s)` across negotiated granularities), two-sided guard exactness, idempotent triggers, hysteresis (`enter != exit`), `RetryBudget`, and codec equivalence. Note: proving `N * max_payload` buffer arithmetic alone does **not** prove `1-to-N` scalability when threads, OS handles, or idle poll timers grow as `Theta(N)`.
 
 1. **Exact Machine & Multi-Regime Semantics**: Match implementation `QF_BV` bit-widths and signedness; hand off IEEE-754/quantized/SIMD/accelerator arithmetic to cross-backend CPU reference parity and `NaN`/`Inf`/subnormal poison tests.
 2. **Mandatory Non-Vacuity & Polarity Audit**: Run `check_vacuity=True` (with SAT witness) via `prove_property` / `prove_batch`, and check implication polarity (`A => B` vs `B => A`).

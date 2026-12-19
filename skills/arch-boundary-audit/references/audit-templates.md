@@ -150,6 +150,8 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Lock release / re-acquire, or non-CAS `read -> check -> write` | **MUST split** into separate TLA+ actions exposing intermediate state (catches TOCTOU). |
 | Concurrent multi-variable publication (non-atomic multi-variable state publication and visibility reordering across concurrent actors) | **MUST split** across local writes vs. shared publication, or explicitly hand off to a memory-ordering / concurrency verifier (`loom`/CBMC). |
 | Shared serial executor, single-thread event loop, or held lock | **MUST serialize** co-hosted actors in one execution domain; blocking inside it stalls sibling progress in the model. |
+| Buffered / batched user-space write queue vs. transport flush | **MUST split** `EnqueueWriteBuffer` and `FlushToTransport` before `WaitNextEvent` so TLA+ exposes stranded-buffer deadlocks when `flush-before-idle` is omitted. |
+| `1-to-N` entity multiplexing over bounded `M`-worker blocking pool | **MUST model** `M < N` worker permits explicitly so pool saturation, cancellation, and sibling head-of-line blocking are exercised. |
 | Outermost entry/wrapper/decorator vs. internal helper | **MUST route** modeled calls through the outermost entry/wrapper so wrapper drops or pre-checks are never bypassed. |
 | Completion-dependent state resets, async `await`, queue push/pop, RPC/packet send/receive, callback registration vs. firing | **MUST split** submit and completion into distinct actions and model message loss/reordering/partial failure. |
 | State persistence vs. external notification / reply | **MUST split** so crash/restart can occur in between. |
@@ -170,6 +172,7 @@ Use these checklists while writing and reviewing SMT/TLA+ models to prevent both
 | Capacity / queue / sliding window / eviction | Capacity `C >= 2` and total requests `>= C + 1` | Forces saturation, backpressure, wrap, or eviction paths. |
 | Dynamic lifecycle topology (participants / sessions / resources) | `Create/Open`, `Destroy/Close`, `Reconfigure` interleaved with active/constrained states | Freezing dynamic topology into static `Init` hides entry/exit races and bypass paths. |
 | Drain-Before-Free teardown / async cancellation | `>= 1` active callback/worker in flight concurrent with shutdown | Reveals premature resource free before in-flight work drains. |
+| `1-to-N` multiplexed pool / reactor fan-out | Entities `N >= M + 1` over Pool Workers `M >= 2` | Exposes worker-pool queueing, cross-entity starvation, and cancellation while queued. |
 | Fixed-width arithmetic / wrap / overflow (Z3) | Exact `QF_BV` bit-width & signedness | Never substitute unbounded `Int` for machine integers. |
 | Multi-regime runtime capability / alignment parameters | Parameterize across all valid/negotiated granularities (e.g., block, packet, page, or word sizes) | Proving only one default granularity hides truncation, rounding, or alignment bugs on other runtime modes. |
 
@@ -252,6 +255,7 @@ Before accepting a green proof:
 - Reverse code paths touching a protected state were not enumerated, a defended hook has `0` non-test production callers, or a flag is self-clobbered before use.
 - Critical transition guards only prove post-action safety without necessary-and-sufficient guard exactness.
 - Constants/widths are hand-copied instead of parsed from source, cross-boundary contracts are tested only via symmetric mocks, or folded-out sub-state details lack a lower-level verifier handoff.
+- Claiming `1-to-N` concurrency scalability from memory-bound arithmetic alone while production code spawns unbounded `Theta(N)` OS threads/handles, runs `Theta(N)` Hz timeout-polling loops at idle, or omits `flush-before-idle` on buffered writers.
 
 ---
 

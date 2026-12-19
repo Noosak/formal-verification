@@ -335,6 +335,26 @@ Spec == Init /\\ [][Next]_x
                 line_count = len(p.read_text(encoding="utf-8").splitlines())
                 self.assertLess(line_count, 800, f"Python file >= 800 lines: {rel}")
 
+    def test_scaling_and_batch_flush_fidelity_rules_present_and_decoupled(self) -> None:
+        skill_text = (AUDIT_DIR / "SKILL.md").read_text(encoding="utf-8")
+        tmpl_text = (AUDIT_DIR / "references" / "audit-templates.md").read_text(encoding="utf-8")
+        fv_text = (REPO_ROOT / "skills" / "formal-verification" / "SKILL.md").read_text(encoding="utf-8")
+        for needle in ("flush-before-idle", "0-Hz", "Reactor(M)", "BoundedPool(M)"):
+            self.assertIn(needle, skill_text)
+        for needle in ("FlushToTransport", "Entities `N >= M + 1`", "flush-before-idle"):
+            self.assertIn(needle, tmpl_text)
+        self.assertIn("flush-before-wait", fv_text)
+        self.assertIn("`1-to-N` multiplexed pool scheduling", fv_text)
+
+        for target in (REPO_ROOT, REPO_ROOT.parent / "architecture-review"):
+            if target.is_dir():
+                findings = preflight_sanitize.scan_root(
+                    target,
+                    set(preflight_sanitize.DEFAULT_ALLOW_PATHS),
+                    check_skill_decoupling=True,
+                )
+                self.assertEqual(findings, [], f"decoupling findings in {target}: {findings}")
+
 
 if __name__ == "__main__":
     unittest.main()

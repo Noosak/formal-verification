@@ -24,6 +24,7 @@ Before expanding implementation code on a new subsystem, protocol, state machine
 - Guard precision & stability: two-sided necessary-and-sufficient guard exactness, idempotent trigger consumption, monotonic `RetryBudget`, and hysteresis (`enter != exit`) on adaptive mode switches.
 - Decoupled cross-process / host-firmware capability & version negotiation (unknown-field/TLV handling and fail-closed version mismatches).
 - Lossless vs. lossy backpressure contracts: zero silent drops on discrete reliable control channels, plus monotonic discontinuity/drop counter invariants on lossy stream rings.
+- `1-to-N` multiplexed pool scheduling (`N > M` entities over `M` workers without starvation or unbounded spawn) and buffered-write `flush-before-wait` liveness (zero stranded reply bytes before blocking `select`/`recv`).
 - Bitfield codecs, parser bounds (`offset + len` wrap freedom), and optimization equivalence (`old_fn == new_fn`).
 - Lifecycle, fencing & concurrent interleavings: dynamic create/open/destroy/reconfigure, monotonic `generation`/`epoch` fencing against stale callbacks/ABA, `k/N` partial-init reverse rollback without sibling clobber, **Drain-Before-Free teardown ordering** (`Stop -> Cancel -> Drain -> Free`), packet loss/reorder/duplication, and deadlock/livelock freedom.
 - Narrow `unsafe` Rust or C pointer/bounds logic.
