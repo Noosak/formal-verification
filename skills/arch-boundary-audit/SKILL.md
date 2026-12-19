@@ -35,6 +35,7 @@ Turn boundary contracts into executable zero-violation checks across both atomic
    - Public interfaces never transitively pull raw global build-config macros or unguarded conditional ABI/layout fields.
 4. **Intra-Node Cohesion, Anti-Umbrella & Anti-Collapsing**:
    - Reject catch-all umbrella interfaces/files (`*common*`, `*misc*`), horizontal multi-backend conditional monoliths (`1 backend <-> 1 dedicated unit` under a thin facade), domain parsers pushed into declarative composition roots, pass-through re-export laundering, and global mutable callback hooks.
+   - Pair anti-monolith (`1 capability <-> 1 deep module`, `prod <= 800L`) with **anti-shallow-fragmentation**: extract large inline test suites rather than slicing a cohesive state machine into `<50L` micro-files, `pub(super)` field bags, or `>=8`-parameter pass-through helpers.
    - Enforce `1:1` Extract-and-Retire uniqueness (delete superseded copies across splits or lock unavoidable mirrors with compile-time equality asserts).
 5. **Orthogonality, Compatibility & `1-to-N` Scaling Discipline**:
    - Keep control planes and fixed pre-allocated data-plane rings orthogonal (buffered reads + burst writes with mandatory `flush-before-idle`).

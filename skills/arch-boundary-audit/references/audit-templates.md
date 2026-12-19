@@ -29,6 +29,9 @@ checker (AST/import scanner, build-graph validator, or CI script):
      multi-contract implementation monoliths (`1 capability contract ↔ 1 cohesive unit`),
      and horizontal multi-backend conditional-compilation monoliths (`1 backend ↔ 1
      dedicated implementation unit` behind a thin facade).
+   - Pair anti-monolith (`prod <= 800L`) with **anti-shallow-fragmentation**: move
+     large inline test suites out first instead of slicing one cohesive state machine
+     into `<50L` micro-files, `pub(super)` field bags, or `>=8`-parameter helpers.
    - Keep declarative composition roots free of domain protocol/payload parsers or
      data-plane engines.
    - Forbid intermediate pass-through re-exports laundering skip-layer calls,

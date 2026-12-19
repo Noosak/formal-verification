@@ -339,9 +339,9 @@ Spec == Init /\\ [][Next]_x
         skill_text = (AUDIT_DIR / "SKILL.md").read_text(encoding="utf-8")
         tmpl_text = (AUDIT_DIR / "references" / "audit-templates.md").read_text(encoding="utf-8")
         fv_text = (REPO_ROOT / "skills" / "formal-verification" / "SKILL.md").read_text(encoding="utf-8")
-        for needle in ("flush-before-idle", "0-Hz", "Reactor(M)", "BoundedPool(M)"):
+        for needle in ("flush-before-idle", "0-Hz", "Reactor(M)", "BoundedPool(M)", "anti-shallow-fragmentation", "pub(super)"):
             self.assertIn(needle, skill_text)
-        for needle in ("FlushToTransport", "Entities `N >= M + 1`", "flush-before-idle"):
+        for needle in ("FlushToTransport", "Entities `N >= M + 1`", "flush-before-idle", "anti-shallow-fragmentation", "pub(super)"):
             self.assertIn(needle, tmpl_text)
         self.assertIn("flush-before-wait", fv_text)
         self.assertIn("`1-to-N` multiplexed pool scheduling", fv_text)
