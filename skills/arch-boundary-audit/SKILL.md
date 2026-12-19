@@ -57,8 +57,8 @@ Turn boundary contracts into executable zero-violation checks across both atomic
 
 Verify arithmetic, monotonic deadline/wrap safety (local monotonic clocks isolated from wall-clock/remote domains), ingress `offset + len` bounds, admission (`Advertised(s) => Admissible(s)` across negotiated granularities), two-sided guard exactness, idempotent triggers, hysteresis (`enter != exit`), `RetryBudget`, and codec equivalence. Note: proving `N * max_payload` buffer arithmetic alone does **not** prove `1-to-N` scalability when threads, OS handles, or idle poll timers grow as `Theta(N)`.
 
-1. **Exact Machine & Multi-Regime Semantics**: Match implementation `QF_BV` bit-widths and signedness; hand off IEEE-754/quantized/SIMD/accelerator arithmetic to cross-backend CPU reference parity and `NaN`/`Inf`/subnormal poison tests.
-2. **Mandatory Non-Vacuity & Polarity Audit**: Run `check_vacuity=True` (with SAT witness) via `prove_property` / `prove_batch`, and check implication polarity (`A => B` vs `B => A`).
+1. **Exact Machine & Multi-Regime Semantics**: Match implementation `QF_BV` bit-widths and signedness (ban unbounded `Int`/`QF_LIA` for fixed-width unsigned math, narrowing casts, or multi-byte tail bounds); hand off IEEE-754/quantized/SIMD/accelerator arithmetic to cross-backend CPU reference parity and `NaN`/`Inf`/subnormal poison tests.
+2. **Mandatory Non-Vacuity, Anti-Circularity & Polarity Audit**: Run `check_vacuity=True` (with SAT witness) via `prove_property` / `prove_batch`, ban circular assumptions (`assume(ops <= limit)` when proving `ops <= limit`), and check implication polarity (`A => B` vs `B => A`).
 3. **Executable Source Extraction & Shared Fixtures**: In Mode B, parse constants, bit-widths, and guards directly from code (failing on `DRIFT`), bind exact `file:line` spans, and test cross-boundary contracts via shared artifacts rather than symmetric mocks.
 
 ---

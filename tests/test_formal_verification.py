@@ -196,6 +196,49 @@ Spec == Init /\\ [][Next]_x
             [],
         )
 
+    def test_tla_lint_flag_echo_and_umbrella_toggles(self) -> None:
+        token_lease = (EXAMPLES_DIR / "TokenLease.tla").read_text(encoding="utf-8")
+        self.assertEqual(run_tlc.find_flag_echo_toggles(token_lease), [])
+
+        echo_spec = """
+---- MODULE EchoTest ----
+CONSTANTS FixA, BUG_STUCK
+VARIABLES x, badFlag, stuckFlag
+Init == x = 0 /\\ badFlag = FALSE /\\ stuckFlag = FALSE
+Act1 ==
+    /\\ IF FixA THEN x' = 1 ELSE badFlag' = TRUE
+    /\\ UNCHANGED stuckFlag
+Act2 ==
+    /\\ stuckFlag' = IF BUG_STUCK THEN TRUE ELSE FALSE
+    /\\ UNCHANGED <<x, badFlag>>
+Next == Act1 \\/ Act2
+Spec == Init /\\ [][Next]_<<x, badFlag, stuckFlag>>
+NoBad == ~badFlag /\\ ~stuckFlag
+====
+"""
+        echo_hits = run_tlc.find_flag_echo_toggles(echo_spec)
+        self.assertIn("Act1:badFlag", echo_hits)
+        self.assertIn("Act2:stuckFlag", echo_hits)
+
+        umbrella_spec = """
+---- MODULE UmbrellaTest ----
+CONSTANTS FixAll
+VARIABLES a, b, c
+Init == a = 0 /\\ b = 0 /\\ c = 0
+Op1 == (IF FixAll THEN a' = 1 ELSE a' = 2) /\\ UNCHANGED <<b, c>>
+Op2 == (IF FixAll THEN b' = 1 ELSE b' = 2) /\\ UNCHANGED <<a, c>>
+Op3 == (IF FixAll THEN c' = 1 ELSE c' = 2) /\\ UNCHANGED <<a, b>>
+Next == Op1 \\/ Op2 \\/ Op3
+Spec == Init /\\ [][Next]_<<a, b, c>>
+====
+"""
+        one_cfg = ["CONSTANTS FixAll = FALSE\n"]
+        three_cfgs = ["CONSTANTS FixAll = FALSE\n"] * 3
+        hits = run_tlc.find_umbrella_tla_toggles(umbrella_spec, one_cfg)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("FixAll", hits[0])
+        self.assertEqual(run_tlc.find_umbrella_tla_toggles(umbrella_spec, three_cfgs), [])
+
     def test_collect_tlc_results_fail_closed_and_preserve_plausibility(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

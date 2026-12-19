@@ -10,7 +10,7 @@ Use the connected **`z3_smt`** MCP server (`prove_property` and `check_smt2`) to
 ## Standard workflow
 
 ### Step 1. Translate the exact machine semantics & parse source constants
-Match the implementation's *actual* types — do not replace fixed-width integers with unbounded math `Int` unless overflow is impossible — and parse constants, bit-widths, and guard thresholds programmatically from real source (`ANCHOR DRIFT` failure on mismatch) rather than hand-copying literals:
+Match the implementation's *actual* types — do not replace fixed-width integers with unbounded math `Int`/`QF_LIA` when subtraction, addition, narrowing casts (e.g. `(u16)(x + pad)`), or multi-byte access tails (`ZeroExt(addr) + width <= 2^W`) can wrap — and parse constants, bit-widths, and guard thresholds programmatically from real source (`ANCHOR DRIFT` failure on mismatch) rather than hand-copying literals. Never assume the theorem's conclusion (e.g., `assume(ops <= limit)` to prove `ops <= limit`) or leave guard formulas unanchored from production code:
 - Unsigned `u16` / `u32` / `u64` -> `(_ BitVec 16)` / `(_ BitVec 32)` / `(_ BitVec 64)` with `bvadd`, `bvsub`, `bvult`, `bvule`, `bvugt`, `bvlshr`, `bvshl`, `bvand`, `bvor`.
 - Signed `i32` / `i64` -> `bvslt`, `bvsle`, `bvashr`, plus explicit overflow checks (`(not (= a #x80000000))` when negating/dividing).
 - Ring buffers / arrays -> `(Array (_ BitVec 32) (_ BitVec 8))` or bounded indices with modulo/power-of-two masking.
