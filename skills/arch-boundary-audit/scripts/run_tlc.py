@@ -446,8 +446,11 @@ def main() -> int:
         except ValueError:
             return str(p)
 
-    with tempfile.TemporaryDirectory(prefix=f".tlc-pos-{model_id}-", dir=str(cwd)) as tmp_meta:
-        pos_args = ["-cleanup", "-metadir", Path(tmp_meta).name, "-workers", str(args.workers)]
+    use_os_temp = engine.mode != "prefixed_cli"
+    meta_parent = None if use_os_temp else str(cwd)
+    with tempfile.TemporaryDirectory(prefix=f".tlc-pos-{model_id}-", dir=meta_parent) as tmp_meta:
+        meta_arg = str(Path(tmp_meta)) if use_os_temp else Path(tmp_meta).name
+        pos_args = ["-cleanup", "-metadir", meta_arg, "-workers", str(args.workers)]
         if not args.skip_coverage:
             pos_args.extend(["-coverage", "1"])
         pos_args.extend(["-config", _rel_cfg(cfg_path), spec_path.name])
@@ -482,11 +485,12 @@ def main() -> int:
 
     def _run_mutation(item: tuple[Path, str, str]) -> dict[str, Any]:
         m_cfg, toggle, expected_inv = item
-        with tempfile.TemporaryDirectory(prefix=f".tlc-mut-{m_cfg.stem}-", dir=str(cwd)) as mut_meta:
+        with tempfile.TemporaryDirectory(prefix=f".tlc-mut-{m_cfg.stem}-", dir=meta_parent) as mut_meta:
+            mut_meta_arg = str(Path(mut_meta)) if use_os_temp else Path(mut_meta).name
             m_args = [
                 "-cleanup",
                 "-metadir",
-                Path(mut_meta).name,
+                mut_meta_arg,
                 "-workers",
                 "1",
                 "-config",

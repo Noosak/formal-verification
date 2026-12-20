@@ -562,6 +562,78 @@ Spec == Init /\\ [][Next]_<<x, y>>
                 )
                 self.assertEqual(findings, [], f"decoupling findings in {target}: {findings}")
 
+    def test_run_tlc_uses_os_temp_metadir_for_non_prefixed_engines(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_dir = Path(tmp) / "formal"
+            spec_dir.mkdir()
+            spec_file = spec_dir / "Mini.tla"
+            cfg_file = spec_dir / "Mini.cfg"
+            mut_file = spec_dir / "Mini_Buggy.cfg"
+            spec_file.write_text(
+                "---- MODULE Mini ----\n"
+                "CONSTANT EnableGuard\n"
+                "VARIABLE x\n"
+                "Init == x = 0\n"
+                "Next == IF EnableGuard THEN x' = 0 ELSE x' = 1\n"
+                "Spec == Init /\\ [][Next]_x\n"
+                "Safe == x = 0\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            cfg_file.write_text("SPECIFICATION Spec\nCONSTANT EnableGuard = TRUE\nINVARIANT Safe\n", encoding="utf-8")
+            mut_file.write_text("SPECIFICATION Spec\nCONSTANT EnableGuard = FALSE\nINVARIANT Safe\n", encoding="utf-8")
+
+            recorded_metadirs: list[str] = []
+
+            def fake_run_tool(engine, tool, args, cwd, heap_mb=None, timeout_sec=None):
+                if tool == "sany":
+                    return 0, "Semantic processing finished."
+                idx = args.index("-metadir")
+                recorded_metadirs.append(args[idx + 1])
+                cfg_name = args[args.index("-config") + 1]
+                if "Buggy" in cfg_name:
+                    return (
+                        12,
+                        "Error: Invariant Safe is violated.\n"
+                        "Error: The behavior up to this point is:\n"
+                        "State 1: <Initial predicate>\n/\\ x = 0\n"
+                        "2 states generated, 2 distinct states found\n",
+                    )
+                return (
+                    0,
+                    "Model checking completed. No error has been found.\n"
+                    "1 states generated, 1 distinct states found\n"
+                    "The coverage statistics at 00:00:00\n"
+                    "<Next line 5, col 1 to line 5, col 48 of module Mini>: 1:1\n",
+                )
+
+            fake_engine = run_tlc.TlcEngine(mode="java_jar", java_exe="java", jar_path="tla2tools.jar")
+            out_json = Path(tmp) / "out.json"
+            argv = [
+                "run_tlc.py",
+                "--spec", str(spec_file),
+                "--config", str(cfg_file),
+                "--invariant", "Safe",
+                "--mutation", f"{mut_file.name}:EnableGuard = FALSE:Safe",
+                "--output", str(out_json),
+            ]
+            with (
+                mock.patch.object(run_tlc, "discover_engine", return_value=fake_engine),
+                mock.patch.object(run_tlc, "_run_tool", side_effect=fake_run_tool),
+                mock.patch.object(sys, "argv", argv),
+            ):
+                rc = run_tlc.main()
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(recorded_metadirs), 2)
+            for md in recorded_metadirs:
+                md_path = Path(md).resolve()
+                self.assertNotEqual(md_path.parent, spec_dir.resolve())
+                self.assertTrue(md_path.name.startswith((".tlc-pos-", ".tlc-mut-")))
+            self.assertEqual([p.name for p in spec_dir.iterdir() if p.name.startswith(".tlc-")], [])
+
 
 if __name__ == "__main__":
     unittest.main()
