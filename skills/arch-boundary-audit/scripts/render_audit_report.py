@@ -21,6 +21,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _tla_lint import find_orphan_buggy_cfgs  # noqa: E402
 from audit_report_template import HTML_TEMPLATE, safe_json_for_script  # noqa: E402
 
 
@@ -588,6 +589,8 @@ def normalize_bundle(
                 f"assumption {aid}: missing lower-level verifier handoff for '{cat}' assumption"
             )
 
+    _def_root, _named_roots = _parse_repo_roots(repo_roots) if repo_roots else (None, {})
+    _spec_roots = ([_def_root] if _def_root else []) + [r for r in _named_roots.values() if r != _def_root]
     for m in bundle["tla_models"]:
         mid = m.get("id", "<unnamed>")
         if int(m.get("distinct_states", 0) or 0) <= 1:
@@ -645,6 +648,13 @@ def normalize_bundle(
                     fidelity_gap_details.append(
                         f"{mid} / {cfg}: plausibility_checked is not true"
                     )
+        if m.get("spec") and repo_roots:
+            sp = str(m["spec"]).replace("\\", "/").lstrip("./")
+            sp_named = _named_roots[sp.split("/", 1)[0]] / sp.split("/", 1)[1] if "/" in sp and sp.split("/", 1)[0] in _named_roots else None
+            spec_on_disk = next((c for c in ([sp_named] if sp_named else []) + [r / sp for r in _spec_roots] if c and c.is_file()), None)
+            if spec_on_disk:
+                for ocfg in find_orphan_buggy_cfgs(spec_on_disk, [mut.get("config", "") for mut in muts]):
+                    fidelity_gap_details.append(f"{mid}: unexecuted orphan _Buggy config on disk '{ocfg}'")
 
     dag_total_violations = len(bundle["dag_violations"]) + unlisted_forbidden_edges
     drift_count = (

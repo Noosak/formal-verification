@@ -27,6 +27,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _tla_lint import (  # noqa: E402
+    find_flag_echo_toggles,
+    find_orphan_buggy_cfgs,
+    find_umbrella_tla_toggles,
+    find_unmutated_tla_toggles,
+)
 from render_audit_report import parse_tlc_raw_trace, redact_bundle_paths  # noqa: E402
 
 STATES_RE = re.compile(
@@ -201,9 +207,11 @@ def main() -> int:
         action="store_true",
         help="Return exit code 0 even if TLC positive check fails, dead actions exist, or a mutation survived",
     )
-    parser.add_argument("--output", required=True, help="Output JSON file path")
+    parser.add_argument("--output", help="Output JSON file path (defaults to --merge-into when omitted)")
     parser.add_argument("--merge-into", help="Optional existing audit-bundle.json to upsert this model entry into")
     args = parser.parse_args()
+    if not args.output and not args.merge_into:
+        parser.error("at least one of --output or --merge-into is required")
 
     pos_text = Path(args.positive_log).read_text(encoding="utf-8", errors="replace")
     entry = parse_positive_tlc_log(pos_text)
@@ -214,17 +222,67 @@ def main() -> int:
     entry["nodes"] = list(args.node)
     entry["mutations"] = []
 
+    mut_cfgs: list[str] = []
     for m_arg in args.mutation:
         cfg, toggle, exp_inv, log_path = _parse_mutation_arg(m_arg)
+        mut_cfgs.append(cfg)
         mut_text = log_path.read_text(encoding="utf-8", errors="replace")
         entry["mutations"].append(
             parse_mutation_tlc_log(cfg, toggle, exp_inv, mut_text, liveness_props=args.liveness)
         )
 
+    lint_ok = True
+    spec_file = next(
+        (
+            c
+            for c in (
+                Path(args.spec),
+                Path(args.positive_log).resolve().parent / Path(args.spec).name,
+            )
+            if c.is_file()
+        ),
+        None,
+    )
+    if spec_file is not None:
+        spec_text = spec_file.read_text(encoding="utf-8", errors="replace")
+        mut_cfg_texts: list[str] = []
+        for cfg in mut_cfgs:
+            cfg_file = next(
+                (
+                    c
+                    for c in (
+                        Path(cfg),
+                        spec_file.parent / Path(cfg.replace("\\", "/")).name,
+                    )
+                    if c.is_file()
+                ),
+                None,
+            )
+            if cfg_file is not None:
+                mut_cfg_texts.append(cfg_file.read_text(encoding="utf-8", errors="replace"))
+
+        orphan_cfgs = find_orphan_buggy_cfgs(spec_file, mut_cfgs)
+        flag_echo_findings = find_flag_echo_toggles(spec_text)
+        unmutated_toggles = find_unmutated_tla_toggles(spec_text, mut_cfg_texts)
+        umbrella_toggles = find_umbrella_tla_toggles(spec_text, mut_cfg_texts)
+        entry["orphan_buggy_cfgs"] = orphan_cfgs
+        entry["flag_echo_findings"] = flag_echo_findings
+        entry["unmutated_toggles"] = unmutated_toggles
+        entry["umbrella_toggles"] = umbrella_toggles
+        for label, items in (
+            ("Unexecuted orphan _Buggy config(s) on disk", orphan_cfgs),
+            ("Flag-Echo toggle shortcut(s) detected in .tla actions", flag_echo_findings),
+            ("TLA+ defense/fault toggle(s) missing paired _Buggy.cfg mutation", unmutated_toggles),
+            ("1:N umbrella toggle(s) missing distinct per-action _Buggy.cfg mutations", umbrella_toggles),
+        ):
+            if items:
+                print(f"ERROR: {label}: {', '.join(items)}", file=sys.stderr)
+                lint_ok = False
+
     if args.redact_prefix:
         entry = redact_bundle_paths(entry, args.redact_prefix)
 
-    out_path = Path(args.output)
+    out_path = Path(args.output or args.merge_into)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     if args.merge_into:
@@ -249,7 +307,8 @@ def main() -> int:
 
     killed = sum(1 for m in entry["mutations"] if m["killed"])
     gate_ok = (
-        entry["status"] == "PASS"
+        lint_ok
+        and entry["status"] == "PASS"
         and not entry["dead_actions"]
         and all(m["killed"] for m in entry["mutations"])
     )

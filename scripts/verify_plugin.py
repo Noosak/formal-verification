@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MD_MAX_LINE_CHARS = 600
 PY_MAX_LINES = 800
 SKIP_DIRS = {".git", ".venv", "venvs", "__pycache__", "node_modules"}
-LF_REQUIRED_SUFFIXES = {".md", ".py", ".sh", ".json", ".toml", ".tla", ".cfg", ".gitignore"}
+LF_REQUIRED_SUFFIXES = {".md", ".py", ".sh", ".json", ".toml", ".tla", ".cfg", ".gitignore", ".smt2", ".ps1", ".yaml", ".yml"}
 LF_REQUIRED_NAMES = {"LICENSE", ".gitignore", "pre-commit"}
 
 
@@ -58,8 +58,8 @@ def check_repo_budgets(root: Path) -> list[str]:
             or item.name in LF_REQUIRED_NAMES
             or ".githooks/" in f"/{rel}"
         )
-        if check_lf and b"\r\n" in item.read_bytes():
-            errors.append(f"CRLF line endings found in {rel}")
+        if check_lf and b"\r" in item.read_bytes():
+            errors.append(f"CR/CRLF line endings found in {rel}")
 
         if suffix == ".md":
             lines = item.read_text(encoding="utf-8", errors="replace").splitlines()

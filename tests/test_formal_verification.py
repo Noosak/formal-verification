@@ -233,11 +233,79 @@ Spec == Init /\\ [][Next]_<<a, b, c>>
 ====
 """
         one_cfg = ["CONSTANTS FixAll = FALSE\n"]
-        three_cfgs = ["CONSTANTS FixAll = FALSE\n"] * 3
+        dup_cfgs = ["CONSTANTS FixAll = FALSE\n"] * 3
+        distinct_cfgs = [f"CONSTANTS FixAll = FALSE\n Which = {i}\n" for i in (1, 2, 3)]
         hits = run_tlc.find_umbrella_tla_toggles(umbrella_spec, one_cfg)
         self.assertEqual(len(hits), 1)
         self.assertIn("FixAll", hits[0])
-        self.assertEqual(run_tlc.find_umbrella_tla_toggles(umbrella_spec, three_cfgs), [])
+        dup_hits = run_tlc.find_umbrella_tla_toggles(umbrella_spec, dup_cfgs)
+        self.assertEqual(len(dup_hits), 1)
+        self.assertIn("FixAll", dup_hits[0])
+        self.assertEqual(run_tlc.find_umbrella_tla_toggles(umbrella_spec, distinct_cfgs), [])
+
+    def test_tla_lint_toggle_polarities_orphans_and_noops(self) -> None:
+        spec = """
+---- MODULE PolarityTest ----
+CONSTANTS EnforceLimit, BUG_SKIP_CHECK
+VARIABLES x, y
+Init == x = 0 /\\ y = 0
+Act1 == (IF EnforceLimit THEN x' = 1 ELSE x' = 2) /\\ UNCHANGED y
+Act2 == (IF BUG_SKIP_CHECK THEN y' = 2 ELSE y' = 1) /\\ UNCHANGED x
+Act3 == (IF BUG_SKIP_CHECK THEN y' = 3 ELSE y' = 1) /\\ UNCHANGED x
+Next == Act1 \\/ Act2 \\/ Act3
+Spec == Init /\\ [][Next]_<<x, y>>
+====
+"""
+        self.assertEqual(
+            run_tlc.find_tla_defense_toggles(spec),
+            ["EnforceLimit", "BUG_SKIP_CHECK"],
+        )
+        # Wrong polarity must fail unmutated toggle check.
+        wrong_cfg = "CONSTANTS\n  EnforceLimit = TRUE\n  BUG_SKIP_CHECK = FALSE\n"
+        self.assertEqual(
+            run_tlc.find_unmutated_tla_toggles(spec, [wrong_cfg]),
+            ["EnforceLimit", "BUG_SKIP_CHECK"],
+        )
+        right_a = "CONSTANTS\n  EnforceLimit = FALSE\n  BUG_SKIP_CHECK = FALSE\n"
+        right_b = "CONSTANTS\n  EnforceLimit = TRUE\n  BUG_SKIP_CHECK = TRUE\n  Mode = 1\n"
+        self.assertEqual(run_tlc.find_unmutated_tla_toggles(spec, [right_a, right_b]), [])
+        umbrella_hits = run_tlc.find_umbrella_tla_toggles(spec, [right_a, right_b, right_b])
+        self.assertEqual(len(umbrella_hits), 1)
+        self.assertIn("BUG_SKIP_CHECK", umbrella_hits[0])
+        right_c = "CONSTANTS\n  EnforceLimit = TRUE\n  BUG_SKIP_CHECK = TRUE\n  Mode = 2\n"
+        self.assertEqual(run_tlc.find_umbrella_tla_toggles(spec, [right_a, right_b, right_c]), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            spec_path = tdir / "MyModel.tla"
+            spec_path.write_text(spec, encoding="utf-8")
+            (tdir / "MyModel_Buggy.cfg").write_text(right_a, encoding="utf-8")
+            (tdir / "MyModel_buggy2.cfg").write_text(right_b, encoding="utf-8")
+            (tdir / "MyModel.cfg").write_text(wrong_cfg, encoding="utf-8")
+            (tdir / "Other_Buggy.cfg").write_text(right_a, encoding="utf-8")
+            self.assertEqual(
+                run_tlc.find_orphan_buggy_cfgs(spec_path, ["C" + r":\some\dir\MyModel_Buggy.cfg"]),
+                ["MyModel_buggy2.cfg"],
+            )
+
+        pos_cfg = "SPECIFICATION Spec\nCONSTANTS\n  EnforceLimit = TRUE\n  BUG_SKIP_CHECK = FALSE\nINVARIANT Safe\n"
+        noop_same = "\\* forgot flip\nSPECIFICATION Spec\nCONSTANTS\n  BUG_SKIP_CHECK = FALSE\n  EnforceLimit = TRUE\nINVARIANT Safe\n"
+        noop_consts = "SPECIFICATION Spec\nCONSTANTS\n  EnforceLimit = TRUE\n  BUG_SKIP_CHECK = FALSE\nINVARIANT Narrow\n"
+        real_mut = "SPECIFICATION Spec\nCONSTANTS\n  EnforceLimit = FALSE\n  BUG_SKIP_CHECK = FALSE\nINVARIANT Safe\n"
+        self.assertEqual(
+            run_tlc.find_noop_buggy_cfgs(
+                pos_cfg,
+                [("same.cfg", noop_same), ("consts.cfg", noop_consts), ("real.cfg", real_mut)],
+            ),
+            ["same.cfg", "consts.cfg"],
+        )
+        self.assertEqual(
+            run_tlc.find_noop_buggy_cfgs(
+                "SPECIFICATION Spec\n",
+                [("same_nc.cfg", "SPECIFICATION  Spec\n"), ("diff_nc.cfg", "SPECIFICATION BuggySpec\n")],
+            ),
+            ["same_nc.cfg"],
+        )
 
     def test_collect_tlc_results_fail_closed_and_preserve_plausibility(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -307,6 +375,102 @@ Spec == Init /\\ [][Next]_<<a, b, c>>
             }
             collect_tlc_results.merge_preserved_plausibility(existing_model, new_model)
             self.assertTrue(new_model["mutations"][0]["plausibility_checked"])
+
+    def test_collect_tlc_orphan_check_and_merge_into_inplace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            spec_p = tdir / "M.tla"
+            spec_p.write_text(
+                "---- MODULE M ----\nCONSTANTS EnableGuard\nVARIABLE x\n"
+                "Init == x = 0\nStep == (IF EnableGuard THEN x' = 1 ELSE x' = 2)\n"
+                "Next == Step\nSpec == Init /\\ [][Next]_x\nNoBad == x < 2\n====\n",
+                encoding="utf-8",
+            )
+            (tdir / "M_Buggy.cfg").write_text("SPECIFICATION Spec\nCONSTANTS EnableGuard = FALSE\n", encoding="utf-8")
+            pos_log = tdir / "pos.log"
+            mut_log = tdir / "mut.log"
+            bundle_p = tdir / "bundle.json"
+            pos_log.write_text(
+                "Model checking completed. No error has been found.\n"
+                "4 states generated, 2 distinct states found\n"
+                "The depth of the complete state graph search is 1\n"
+                "<Step line 1, col 1 to line 2, col 2 of module M>: 2:2\n",
+                encoding="utf-8",
+            )
+            mut_log.write_text(
+                "Error: Invariant NoBad is violated.\n"
+                "State 1: <Initial predicate>\n/\\ x = 0\n"
+                "State 2: <Step line 1, col 1 to line 2, col 2 of module M>\n/\\ x = 2\n",
+                encoding="utf-8",
+            )
+            bundle_p.write_text(json.dumps({"project": "Test", "tla_models": []}), encoding="utf-8")
+
+            # Clean --merge-into without --output updates bundle.json in place.
+            proc_ok = subprocess.run(
+                [
+                    sys.executable,
+                    str(AUDIT_SCRIPTS / "collect_tlc_results.py"),
+                    "--model-id", "M",
+                    "--spec", str(spec_p),
+                    "--positive-log", str(pos_log),
+                    "--mutation", f"M_Buggy.cfg:EnableGuard = FALSE:NoBad:{mut_log}",
+                    "--merge-into", str(bundle_p),
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            merged = json.loads(bundle_p.read_text(encoding="utf-8"))
+            self.assertEqual(merged["tla_models"][0]["id"], "M")
+            self.assertEqual(merged["tla_models"][0]["orphan_buggy_cfgs"], [])
+
+            # Adding an unexecuted orphan *_Buggy2.cfg fails closed with exit 2.
+            (tdir / "M_Buggy2.cfg").write_text("SPECIFICATION Spec\nCONSTANTS EnableGuard = FALSE\n", encoding="utf-8")
+            proc_orphan = subprocess.run(
+                [
+                    sys.executable,
+                    str(AUDIT_SCRIPTS / "collect_tlc_results.py"),
+                    "--model-id", "M",
+                    "--spec", str(spec_p),
+                    "--positive-log", str(pos_log),
+                    "--mutation", f"M_Buggy.cfg:EnableGuard = FALSE:NoBad:{mut_log}",
+                    "--merge-into", str(bundle_p),
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            self.assertEqual(proc_orphan.returncode, 2)
+            self.assertIn("M_Buggy2.cfg", proc_orphan.stderr)
+            merged_orphan = json.loads(bundle_p.read_text(encoding="utf-8"))
+            self.assertEqual(merged_orphan["tla_models"][0]["orphan_buggy_cfgs"], ["M_Buggy2.cfg"])
+
+    def test_render_audit_report_flags_orphan_buggy_cfg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            import shutil
+
+            tdir = Path(tmp)
+            ex_copy = tdir / "examples"
+            shutil.copytree(EXAMPLES_DIR, ex_copy)
+            (ex_copy / "TokenLease_BuggyExtra.cfg").write_text(
+                "SPECIFICATION Spec\nCONSTANTS EnableGuard = FALSE\n", encoding="utf-8"
+            )
+            out_html = tdir / "report.html"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(AUDIT_SCRIPTS / "render_audit_report.py"),
+                    "--input", str(ex_copy / "minimal-pass-bundle.json"),
+                    "--output", str(out_html),
+                    "--repo-root", str(tdir),
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("Gate=ATTENTION", proc.stdout)
+            pass_bundle = json.loads((ex_copy / "minimal-pass-bundle.json").read_text(encoding="utf-8"))
+            norm = render_audit_report.normalize_bundle(pass_bundle, repo_roots=[str(tdir)])
+            self.assertTrue(
+                any("TokenLease_BuggyExtra.cfg" in d for d in norm["computed"]["fidelity_gap_details"]),
+                norm["computed"]["fidelity_gap_details"],
+            )
 
     def test_render_audit_report_split_size_and_fail_closed_gates(self) -> None:
         render_lines = len((AUDIT_SCRIPTS / "render_audit_report.py").read_text(encoding="utf-8").splitlines())

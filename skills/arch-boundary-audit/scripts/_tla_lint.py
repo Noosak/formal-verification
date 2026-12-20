@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from collections.abc import Iterable
+from pathlib import Path
 
 _TLA_TOP_DECL_RE = re.compile(
     r"^(?:EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|ASSUMPTION|AXIOM|THEOREM|"
@@ -16,20 +18,38 @@ _TLA_RESERVED_WORDS = {
     "INSTANCE", "LOCAL", "EXTENDS", "CONSTANT", "CONSTANTS", "VARIABLE", "VARIABLES",
 }
 _CONST_DECL_START_RE = re.compile(r"^CONSTANTS?\b(.*)$")
-_DEFENSE_TOGGLE_RE = re.compile(r"^(?:Enable|Fix)[A-Za-z0-9_]*$")
+_POSITIVE_TOGGLE_RE = re.compile(r"^(?:Enable|Fix|Enforce)[A-Za-z0-9_]*$")
+_FAULT_TOGGLE_RE = re.compile(r"^BUG_[A-Za-z0-9_]+$")
 _IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _ACTION_TRANSITION_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*'|\bUNCHANGED\b")
 _TEMPORAL_OP_RE = re.compile(r"\[\]\s*\[|\[\]\s*<<|<>|~>")
 _FLAG_ECHO_ASSIGN_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)'\s*=\s*"
-    r"(?:IF\s+(?:BUG_[A-Za-z0-9_]+|~\s*(?:Enable|Fix)[A-Za-z0-9_]*)\s+THEN\s+TRUE\s+ELSE\s+FALSE|"
-    r"~\s*(?:Enable|Fix)[A-Za-z0-9_]*)"
+    r"(?:IF\s+(?:BUG_[A-Za-z0-9_]+|~\s*(?:Enable|Fix|Enforce)[A-Za-z0-9_]*)\s+THEN\s+TRUE\s+ELSE\s+FALSE|"
+    r"~\s*(?:Enable|Fix|Enforce)[A-Za-z0-9_]*)"
 )
 _IF_TOGGLE_ELSE_TRUE_RE = re.compile(
-    r"\bIF\s+(?:~\s*)?(?:Enable|Fix|BUG_)[A-Za-z0-9_]*\b.*?\bELSE\b[^/\\\n]*(?:\n\s*(?:/\\|\s)*)?\b([A-Za-z_][A-Za-z0-9_]*)'\s*=\s*TRUE\b",
+    r"\bIF\s+(?:~\s*)?(?:Enable|Fix|Enforce|BUG_)[A-Za-z0-9_]*\b.*?\bELSE\b[^/\\\n]*(?:\n\s*(?:/\\|\s)*)?\b([A-Za-z_][A-Za-z0-9_]*)'\s*=\s*TRUE\b",
     re.DOTALL,
 )
 _SELF_LATCH_OR_PRIME_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)'\s*=\s*\(?\s*\1\s*\\/")
+_CFG_DIRECTIVES = {
+    "SPECIFICATION", "NEXT", "INIT", "INVARIANT", "INVARIANTS", "PROPERTY",
+    "PROPERTIES", "SYMMETRY", "VIEW", "CONSTRAINT", "CONSTRAINTS",
+    "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "POSTCONDITION", "ALIAS",
+    "CONSTANT", "CONSTANTS", "CHECK_DEADLOCK",
+}
+_CFG_CONST_ASSIGN_RE = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*(<-|=)\s*(.+?)(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<-|=)|$)"
+)
+
+
+def _toggle_expected_value(toggle: str) -> str | None:
+    if _POSITIVE_TOGGLE_RE.match(toggle):
+        return "FALSE"
+    if _FAULT_TOGGLE_RE.match(toggle):
+        return "TRUE"
+    return None
 
 
 def strip_tla_comments_and_strings(text: str, strip_strings: bool = True) -> str:
@@ -211,7 +231,7 @@ def find_unreferenced_tla_actions(spec_text: str, cfg_text: str, cfg_roots: set[
 
 
 def find_tla_defense_toggles(spec_text: str) -> list[str]:
-    """Return declared `Enable*` / `Fix*` constants inside a `.tla` module."""
+    """Return declared `Enable*` / `Fix*` / `Enforce*` / `BUG_*` constants in a `.tla` module."""
     cleaned = strip_tla_comments_and_strings(spec_text, strip_strings=True)
     body_text = _extract_tla_module_body(cleaned)
     toggles: list[str] = []
@@ -237,21 +257,22 @@ def find_tla_defense_toggles(spec_text: str) -> list[str]:
         else:
             continue
         for tok in _IDENT_RE.findall(chunk):
-            if _DEFENSE_TOGGLE_RE.match(tok) and tok not in seen:
+            if _toggle_expected_value(tok) is not None and tok not in seen:
                 seen.add(tok)
                 toggles.append(tok)
     return toggles
 
 
 def find_unmutated_tla_toggles(spec_text: str, mutation_cfg_texts: list[str]) -> list[str]:
-    """Return defense toggles not forced `FALSE` in any paired `--mutation` `.cfg`."""
+    """Return toggles missing a paired mutation (`= FALSE` for guards, `= TRUE` for `BUG_*`)."""
     toggles = find_tla_defense_toggles(spec_text)
     if not toggles:
         return []
     cleaned_cfgs = [strip_tla_comments_and_strings(cfg, strip_strings=True) for cfg in mutation_cfg_texts]
     missing: list[str] = []
     for toggle in toggles:
-        pat = re.compile(rf"\b{re.escape(toggle)}\s*=\s*FALSE\b")
+        expected = _toggle_expected_value(toggle)
+        pat = re.compile(rf"\b{re.escape(toggle)}\s*=\s*{expected}\b")
         if not any(pat.search(cfg) for cfg in cleaned_cfgs):
             missing.append(toggle)
     return missing
@@ -295,23 +316,92 @@ def find_flag_echo_toggles(spec_text: str) -> list[str]:
 
 
 def find_umbrella_tla_toggles(spec_text: str, mutation_cfg_texts: list[str]) -> list[str]:
-    """Detect `1:N` umbrella `Enable*`/`Fix*` toggles gating K>=2 actions with <K mutations."""
+    """Detect `1:N` umbrella toggles gating K>=2 actions with <K distinct mutation cfgs."""
     toggles = find_tla_defense_toggles(spec_text)
     if not toggles:
         return []
     ops = parse_tla_top_level_ops(spec_text)
     _temporal, actions = _classify_action_ops(ops)
-    cleaned_cfgs = [strip_tla_comments_and_strings(cfg, strip_strings=True) for cfg in mutation_cfg_texts]
+    norm_cfgs = [
+        re.sub(r"\s+", " ", strip_tla_comments_and_strings(cfg, strip_strings=True)).strip()
+        for cfg in mutation_cfg_texts
+    ]
     findings: list[str] = []
     for toggle in toggles:
         t_pat = re.compile(rf"\b{re.escape(toggle)}\b")
         gated = sorted(a for a in actions if t_pat.search(ops[a]))
         if len(gated) < 2:
             continue
-        mut_pat = re.compile(rf"\b{re.escape(toggle)}\s*=\s*FALSE\b")
-        mut_count = sum(1 for cfg in cleaned_cfgs if mut_pat.search(cfg))
+        expected = _toggle_expected_value(toggle)
+        mut_pat = re.compile(rf"\b{re.escape(toggle)}\s*=\s*{expected}\b")
+        mut_count = len({cfg for cfg in norm_cfgs if mut_pat.search(cfg)})
         if mut_count < len(gated):
             findings.append(
-                f"{toggle} (gates {len(gated)} actions: {', '.join(gated)}, {mut_count} FALSE mutation cfg(s))"
+                f"{toggle} (gates {len(gated)} actions: {', '.join(gated)}, {mut_count} distinct {expected} mutation cfg(s))"
             )
     return findings
+
+
+def find_orphan_buggy_cfgs(spec_path: Path, registered_cfgs: Iterable[Path | str]) -> list[str]:
+    """Return sibling `<spec>_buggy*.cfg` files absent from registered mutation configs."""
+    if not spec_path.parent.is_dir():
+        return []
+    prefix = f"{spec_path.stem.lower()}_buggy"
+    registered_names = {
+        Path(str(c).replace("\\", "/")).name for c in registered_cfgs if str(c).strip()
+    }
+    return sorted(
+        p.name
+        for p in spec_path.parent.iterdir()
+        if p.is_file()
+        and p.name.lower().startswith(prefix)
+        and p.name.lower().endswith(".cfg")
+        and p.name not in registered_names
+    )
+
+
+def _extract_cfg_constants(cleaned_cfg: str) -> tuple[tuple[str, str, str], ...]:
+    chunks: list[str] = []
+    in_const = False
+    for line in cleaned_cfg.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        first = stripped.split(None, 1)
+        head = first[0].upper()
+        if head in _CFG_DIRECTIVES:
+            if head in ("CONSTANT", "CONSTANTS"):
+                in_const = True
+                if len(first) > 1:
+                    chunks.append(first[1])
+            else:
+                in_const = False
+            continue
+        if in_const:
+            chunks.append(stripped)
+    blob = re.sub(r"\s+", " ", " ".join(chunks)).strip()
+    if not blob:
+        return ()
+    return tuple(
+        sorted(
+            (name, op, re.sub(r"\s+", " ", rhs).rstrip(",").strip())
+            for name, op, rhs in _CFG_CONST_ASSIGN_RE.findall(blob)
+        )
+    )
+
+
+def find_noop_buggy_cfgs(
+    pos_cfg_text: str, named_mut_cfg_texts: list[tuple[str, str]]
+) -> list[str]:
+    """Return mutation config names whose normalized CONSTANTS or full body match `pos_cfg_text`."""
+    pos_clean = strip_tla_comments_and_strings(pos_cfg_text, strip_strings=True)
+    pos_norm = re.sub(r"\s+", " ", pos_clean).strip()
+    pos_consts = _extract_cfg_constants(pos_clean)
+    noops: list[str] = []
+    for name, mut_text in named_mut_cfg_texts:
+        mut_clean = strip_tla_comments_and_strings(mut_text, strip_strings=True)
+        mut_norm = re.sub(r"\s+", " ", mut_clean).strip()
+        mut_consts = _extract_cfg_constants(mut_clean)
+        if mut_norm == pos_norm or (pos_consts and mut_consts == pos_consts):
+            noops.append(name)
+    return noops

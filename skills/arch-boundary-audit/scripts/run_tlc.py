@@ -45,6 +45,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _tla_lint import (  # noqa: E402
     find_flag_echo_toggles,
+    find_noop_buggy_cfgs,
+    find_orphan_buggy_cfgs,
     find_tla_defense_toggles,
     find_umbrella_tla_toggles,
     find_unmutated_tla_toggles,
@@ -233,6 +235,8 @@ def find_unreferenced_tla_actions(spec_text: str, cfg_text: str) -> list[str]:
 
 __all__ = [
     "find_flag_echo_toggles",
+    "find_noop_buggy_cfgs",
+    "find_orphan_buggy_cfgs",
     "find_tla_defense_toggles",
     "find_umbrella_tla_toggles",
     "find_unmutated_tla_toggles",
@@ -281,7 +285,7 @@ def main() -> int:
     parser.add_argument(
         "--allow-unmutated-toggles",
         action="store_true",
-        help="Do not fail when Enable*/Fix* constants lack a paired FALSE mutation .cfg",
+        help="Do not fail when Enable*/Fix*/Enforce*/BUG_* toggles lack a paired mutation .cfg",
     )
     parser.add_argument(
         "--allow-flag-echo",
@@ -291,7 +295,12 @@ def main() -> int:
     parser.add_argument(
         "--allow-umbrella-toggles",
         action="store_true",
-        help="Do not fail when a single Enable*/Fix* toggle gates >=2 actions with fewer mutations",
+        help="Do not fail when a single toggle gates >=2 actions with fewer distinct mutations",
+    )
+    parser.add_argument(
+        "--allow-orphan-mutations",
+        action="store_true",
+        help="Do not fail when sibling *_Buggy*.cfg files are omitted from --mutation",
     )
     parser.add_argument(
         "--reset-plausibility",
@@ -345,10 +354,36 @@ def main() -> int:
         resolved_muts.append((m_cfg, toggle, expected_inv))
         mut_cfg_texts.append(m_cfg.read_text(encoding="utf-8", errors="replace"))
 
+    orphan_cfgs = find_orphan_buggy_cfgs(spec_path, [m_cfg for m_cfg, _, _ in resolved_muts])
+    if orphan_cfgs and not args.allow_orphan_mutations:
+        print(
+            "ERROR: Unexecuted orphan _Buggy config(s) on disk omitted from --mutation: "
+            + ", ".join(orphan_cfgs),
+            file=sys.stderr,
+        )
+        return 2
+    if orphan_cfgs:
+        print(
+            "WARNING: PARTIAL / UNVERIFIED orphan _Buggy config(s) allowed via --allow-orphan-mutations: "
+            + ", ".join(orphan_cfgs),
+            file=sys.stderr,
+        )
+
+    noop_cfgs = find_noop_buggy_cfgs(
+        cfg_text, [(m_cfg.name, txt) for (m_cfg, _, _), txt in zip(resolved_muts, mut_cfg_texts)]
+    )
+    if noop_cfgs:
+        print(
+            "ERROR: No-op _Buggy mutation config(s) identical to positive config: "
+            + ", ".join(noop_cfgs),
+            file=sys.stderr,
+        )
+        return 2
+
     unmutated_toggles = find_unmutated_tla_toggles(spec_text, mut_cfg_texts)
     if unmutated_toggles and not args.allow_unmutated_toggles:
         print(
-            "ERROR: TLA+ defense toggle(s) missing 1:1 _Buggy.cfg FALSE mutation: "
+            "ERROR: TLA+ defense/fault toggle(s) missing 1:1 _Buggy.cfg mutation: "
             + ", ".join(unmutated_toggles),
             file=sys.stderr,
         )
@@ -405,11 +440,17 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    with tempfile.TemporaryDirectory(prefix=f"tlc-pos-{model_id}-") as tmp_meta:
-        pos_args = ["-cleanup", "-metadir", tmp_meta, "-workers", str(args.workers)]
+    def _rel_cfg(p: Path) -> str:
+        try:
+            return os.path.relpath(p, cwd).replace("\\", "/")
+        except ValueError:
+            return str(p)
+
+    with tempfile.TemporaryDirectory(prefix=f".tlc-pos-{model_id}-", dir=str(cwd)) as tmp_meta:
+        pos_args = ["-cleanup", "-metadir", Path(tmp_meta).name, "-workers", str(args.workers)]
         if not args.skip_coverage:
             pos_args.extend(["-coverage", "1"])
-        pos_args.extend(["-config", str(cfg_path), spec_path.name])
+        pos_args.extend(["-config", _rel_cfg(cfg_path), spec_path.name])
         rc_pos, out_pos = _run_tool(
             engine,
             "tlc",
@@ -429,6 +470,8 @@ def main() -> int:
     entry["unmutated_toggles"] = unmutated_toggles
     entry["flag_echo_findings"] = flag_echo_findings
     entry["umbrella_toggles"] = umbrella_toggles
+    entry["orphan_buggy_cfgs"] = orphan_cfgs
+    entry["noop_buggy_cfgs"] = noop_cfgs
     entry["mutations"] = []
 
     gate_ok = rc_pos == 0 and entry["status"] == "PASS" and not entry["dead_actions"]
@@ -439,15 +482,15 @@ def main() -> int:
 
     def _run_mutation(item: tuple[Path, str, str]) -> dict[str, Any]:
         m_cfg, toggle, expected_inv = item
-        with tempfile.TemporaryDirectory(prefix=f"tlc-mut-{m_cfg.stem}-") as mut_meta:
+        with tempfile.TemporaryDirectory(prefix=f".tlc-mut-{m_cfg.stem}-", dir=str(cwd)) as mut_meta:
             m_args = [
                 "-cleanup",
                 "-metadir",
-                mut_meta,
+                Path(mut_meta).name,
                 "-workers",
                 "1",
                 "-config",
-                str(m_cfg),
+                _rel_cfg(m_cfg),
                 spec_path.name,
             ]
             _rc_m, out_m = _run_tool(
@@ -477,9 +520,13 @@ def main() -> int:
     if args.redact_prefix:
         entry = redact_bundle_paths(entry, args.redact_prefix)
 
-    if args.output:
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
+    target_out = (
+        Path(args.output)
+        if args.output
+        else (Path(args.merge_into) if args.merge_into else None)
+    )
+    if target_out is not None:
+        target_out.parent.mkdir(parents=True, exist_ok=True)
         if args.merge_into:
             bundle = json.loads(Path(args.merge_into).read_text(encoding="utf-8"))
             models = bundle.setdefault("tla_models", [])
@@ -496,9 +543,9 @@ def main() -> int:
                     break
             if not replaced:
                 models.append(entry)
-            out_path.write_text(json.dumps(bundle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            target_out.write_text(json.dumps(bundle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         else:
-            out_path.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            target_out.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     killed = sum(1 for m in entry["mutations"] if m["killed"])
     print(
