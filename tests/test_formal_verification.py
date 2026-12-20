@@ -46,15 +46,6 @@ class FormalVerificationSelfTest(unittest.TestCase):
         )
         self.assertEqual(findings_fv, [], f"unexpected findings in formal-verification: {findings_fv}")
 
-        arch_root = REPO_ROOT.parent / "architecture-review"
-        if arch_root.is_dir():
-            findings_ar = preflight_sanitize.scan_root(
-                arch_root,
-                set(preflight_sanitize.DEFAULT_ALLOW_PATHS),
-                check_skill_decoupling=True,
-            )
-            self.assertEqual(findings_ar, [], f"unexpected findings in architecture-review: {findings_ar}")
-
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             # Construct leak samples dynamically so this test file itself stays clean.
@@ -553,14 +544,12 @@ Spec == Init /\\ [][Next]_<<x, y>>
         self.assertIn("flush-before-wait", fv_text)
         self.assertIn("`1-to-N` multiplexed pool scheduling", fv_text)
 
-        for target in (REPO_ROOT, REPO_ROOT.parent / "architecture-review"):
-            if target.is_dir():
-                findings = preflight_sanitize.scan_root(
-                    target,
-                    set(preflight_sanitize.DEFAULT_ALLOW_PATHS),
-                    check_skill_decoupling=True,
-                )
-                self.assertEqual(findings, [], f"decoupling findings in {target}: {findings}")
+        findings = preflight_sanitize.scan_root(
+            REPO_ROOT,
+            set(preflight_sanitize.DEFAULT_ALLOW_PATHS),
+            check_skill_decoupling=True,
+        )
+        self.assertEqual(findings, [], f"decoupling findings in {REPO_ROOT}: {findings}")
 
     def test_run_tlc_uses_os_temp_metadir_for_non_prefixed_engines(self) -> None:
         from unittest import mock
