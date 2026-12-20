@@ -109,3 +109,9 @@ Apply these five calibration rules to every SMT or TLA+ model:
 - **Post-Audit Re-Verification & Stale-Proof Retirement**: Whenever follow-up edits alter anchored bounds, guards, or contracts, re-verify affected proofs/tests or retire superseded checks immediately.
 - **No Silent Degradation & Fail-Closed Gates**: Automated gate runners require all configured pillars by default (`PARTIAL / UNVERIFIED` on opt-out, never `PASSED`).
 - **Complete Diffusion & Empirical Disclosure**: Disclose empirical boundary regimes exercised, `[Unverified Modified Target]` / `[Unverified Target Branch]` gaps, and exact verification counts alongside clickable links to the HTML report and code spans.
+
+## Boundary & Stop Conditions
+
+- **Out of boundary**: Audits structural DAG, discrete Z3 invariants, and bounded TLA+ models; does not certify runtime throughput, latency ceilings, or physical board/EMI behavior.
+- **Forbidden wrong defaults**: Never pass `--allow-fail` to mask `Gate=ATTENTION`, add production files to `DEFAULT_ALLOW_PATHS`, or set `plausibility_checked: true` without manually inspecting the counterexample trace.
+- **Fail-closed stop**: Report `Gate=ATTENTION` or `PARTIAL / UNVERIFIED` (`[BLOCKED_MISSING_PREREQ]`) when any pillar or mutation engine is missing or skipped.

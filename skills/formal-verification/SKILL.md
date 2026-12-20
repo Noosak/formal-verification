@@ -65,3 +65,9 @@ Always state plainly:
 - **Vacuity & assumption check** (SAT witness + code/contract anchors and handoffs)
 - **Result** (`PROVED`, `COUNTEREXAMPLE` with concrete witness + `file:line`, or `UNKNOWN`/timeout)
 - **Residual gap** (unmodeled boundaries, lower-level handoffs, or boundary regimes not reached by tests)
+
+## Boundary & Stop Conditions
+
+- **Out of boundary**: Analog/SI/thermal physics, IEEE-754 rounding drift, silicon errata, and real-hardware timing cannot be proved by discrete formal models; hand those to empirical measurement or native solvers.
+- **Forbidden wrong defaults**: Never replace missing solvers with toy Python checks, omit `check_vacuity=True`, or narrow preconditions into tautologies to force a green proof.
+- **Fail-closed stop**: When a required solver, spec anchor, or hardware measurement is absent, stop that proof step and emit `[BLOCKED_MISSING_PREREQ]` / `PARTIAL / UNVERIFIED`, `[OUT_OF_BOUNDARY]`, or `[ESCALATE_TO_PLANNER]`.

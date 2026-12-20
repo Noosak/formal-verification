@@ -59,3 +59,9 @@ When verifying a queueing, admission-control, or rate-regulated subsystem (skip 
 - Keep each proof small and modular (one invariant or equivalence per `prove_property` call) so Z3 solves in milliseconds instead of timing out.
 - If Z3 returns `UNKNOWN` on nonlinear arithmetic (`NIA` / large `bvmul`), split into lemmas, narrow bit-width to search for counterexamples first (e.g. 8-bit/16-bit), or isolate the nonlinear sub-expression.
 - Never claim a proof covers the source file unless you have checked every operator, signedness, and cast against the exact C/Rust lines.
+
+## Boundary & Stop Conditions
+
+- **Out of boundary**: `QF_BV` SMT cannot verify multi-actor concurrent interleavings (use `protocol-model-checking`), continuous physics, or float/SIMD hardware parity.
+- **Forbidden wrong defaults**: Never substitute unbounded `Int` for wrapping fixed-width math, assume the conclusion (circular assumptions), hand-copy unanchored constants, or fall back to Python sampling when `z3_smt` is offline.
+- **Fail-closed stop**: Stop on `VACUOUS_ASSUMPTIONS`, `UNKNOWN`/timeout without narrowing lemmas, `ANCHOR DRIFT`, or offline `z3_smt` (`[BLOCKED_MISSING_PREREQ]`) instead of claiming `PROVED`.

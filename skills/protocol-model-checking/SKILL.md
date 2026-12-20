@@ -53,3 +53,9 @@ Best for: embedded C packet parsers, ring buffers, DMA/slot tables, and pointer 
 Never stop at "model passed" or "counterexample found":
 - If a **counterexample** is found -> reproduce it against the real code first, fix the root cause, re-run both the model/checker and the real regression test.
 - If **proved within bounds** -> explicitly report the exact bounds (`MaxItems`, `unwind`, memory model), lower-level handoffs for folded-out seams, and any unmodeled external boundaries.
+
+## Boundary & Stop Conditions
+
+- **Out of boundary**: Bounded TLA+/TLC, Kani, Loom, and CBMC prove interleavings only up to configured `MaxItems`/`unwind` under modeled atomicity, not physical wall-clock timing, analog noise, or unbounded heap behavior.
+- **Forbidden wrong defaults**: Never add `SF` fairness hacks solely to pass liveness, disable actions with `FALSE /\`, write `Flag-Echo` mutations, drop CBMC `--unwinding-assertions`, or substitute static lint for TLC runs.
+- **Fail-closed stop**: Emit `[BLOCKED_MISSING_PREREQ]` / `PARTIAL / UNVERIFIED` when TLC/Kani/CBMC is unavailable, and `[ESCALATE_TO_PLANNER]` on first-time or vacuous spec redesigns.
