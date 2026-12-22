@@ -18,7 +18,9 @@ Enforce verifiable architectural boundaries and non-vacuous formal proofs across
 
 ## 0. Proportionality Gate & Operating Modes (When to Run vs. Skip)
 
-- **Mode A — Pre-Code Design Boundary Gate**: Run when designing a new subsystem, evolving cross-boundary contracts, or planning cross-layer refactors. Prove proposed layer DAG, boundary/admission invariants (Z3), and lifecycle/rollback models (TLA+ with `_Buggy.cfg`) against the ADR/spec before coding, paired with controlled empirical checks on quantitative assumptions.
+- **Mode A — Pre-Code Design Boundary Gate**: Run when designing a new subsystem, evolving cross-boundary contracts, or planning cross-layer refactors.
+  - Prove proposed layer DAG, boundary/admission invariants (Z3), and lifecycle/rollback models (TLA+ with `_Buggy.cfg`) against the ADR/spec before coding.
+  - Pair design proofs with controlled empirical checks on quantitative assumptions.
 - **Mode B — Post-Implementation Audit Gate**: Run on explicit boundary audit requests, after major cross-layer refactors, or when updating formal gates anchored to exact `file:line` spans.
 - **Skip** for routine single-file edits, trivial bug fixes, documentation tweaks, or isolated `[Exploratory]` research spikes (which only need train/eval isolation and numerical parity until promoted).
 
@@ -43,19 +45,30 @@ Turn boundary contracts into executable zero-violation checks across both atomic
    - Use `0-Hz` event-driven idle cancellation with symmetric R/W deadlines, and keep local monotonic clocks isolated from wall-clock jumps and unaligned remote clocks.
    - Forbid silent drops on discrete control channels, expose lock-free atomic boundary counters (`drops`, `rejects`, `timeouts`, `panics`), and preserve structured error taxonomies across IPC/FFI boundaries without silent discards.
    - Enforce **3-tier compatibility** (delete co-deployed internal shims; version/capability negotiation + fail-closed mismatch on decoupled IPC/wire peers; atomic headers on durable storage).
-6. **Execution-Context, Teardown-Drain & Wrapper Completeness**: Enforce transitive context compatibility (ISR/atomic/held-lock callers never reach blocking work), `Stop -> Cancel -> Bounded Drain/Join -> Free` teardown ordering, epoch fencing on reusable slots/handles, explicit wrapper forwarding, exhaustive variant dispatch, and `>= 1` production caller per defended hook.
+6. **Execution-Context, Teardown-Drain & Wrapper Completeness**:
+   - Enforce transitive context compatibility (ISR/atomic/held-lock callers never reach blocking work) and `Stop -> Cancel -> Bounded Drain/Join -> Free` teardown ordering.
+   - Require epoch fencing on reusable slots/handles, explicit wrapper forwarding, exhaustive variant dispatch, and `>= 1` production caller per defended hook.
 7. **Artifact, Conditional-Profile, Diff-to-Gate & Scanner Soundness**:
    - Verify minimal-profile resolved dependency graphs exclude optional heavy/lower packages and keep minimal entrypoints/help consistent.
    - Assert negative separation between split deliverables (no aliased/hardlinked copies) and zero leftover debug artifacts.
    - Compile/run conditionally-guarded targets, non-default features, cross-target branches (or flag `[Unverified Target Branch]`), and modified build/audit scripts end-to-end.
    - Keep scanners sound: treat disjunctive test+production guards as production, tokenize literals safely, and scan root + sub-packages without permanent file exemptions.
+   - Enforce 5 DAG anti-bypass checks:
+     1. Private FFI encapsulation (e.g., private `mod ffi;` with zero raw FFI types/symbols leaked past public exports).
+     2. Transitive isolation across layers and sibling families (no re-export or path-import laundering).
+     3. Non-empty parsed edges assertion (fail closed if scanning yields 0 edges).
+     4. Strict test/production separation.
+     5. Negative self-tests injecting forbidden edges that must fail the checker.
 8. **Global Acyclicity Proof**: Verify topological rank ordering (`order(u) > order(v)` for every `u -> v`) via DAG checker and/or Z3 proof.
 
 ---
 
 ## 2. Pillar 2 — Invariant, Bounds & Contract Gate (Z3 SMT)
 
-Verify arithmetic, monotonic deadline/wrap safety (local monotonic clocks isolated from wall-clock/remote domains), ingress `offset + len` bounds, admission (`Advertised(s) => Admissible(s)` across negotiated granularities), two-sided guard exactness, idempotent triggers, hysteresis (`enter != exit`), `RetryBudget`, and codec equivalence. Note: proving `N * max_payload` buffer arithmetic alone does **not** prove `1-to-N` scalability when threads, OS handles, or idle poll timers grow as `Theta(N)`.
+Verify the following discrete arithmetic and contract properties:
+- Monotonic deadline/wrap safety (local monotonic clocks isolated from wall-clock/remote domains), ingress `offset + len` bounds, and codec equivalence.
+- Admission (`Advertised(s) => Admissible(s)` across negotiated granularities), two-sided guard exactness, idempotent triggers, hysteresis (`enter != exit`), and `RetryBudget`.
+- Note: proving `N * max_payload` buffer arithmetic alone does **not** prove `1-to-N` scalability when threads, OS handles, or idle poll timers grow as `Theta(N)`.
 
 1. **Exact Machine & Multi-Regime Semantics**: Match implementation `QF_BV` bit-widths and signedness (ban unbounded `Int`/`QF_LIA` for fixed-width unsigned math, narrowing casts, or multi-byte tail bounds); hand off IEEE-754/quantized/SIMD/accelerator arithmetic to cross-backend CPU reference parity and `NaN`/`Inf`/subnormal poison tests.
 2. **Mandatory Non-Vacuity, Anti-Circularity & Polarity Audit**: Run `check_vacuity=True` (with SAT witness) via `prove_property` / `prove_batch`, ban circular assumptions (`assume(ops <= limit)` when proving `ops <= limit`), and check implication polarity (`A => B` vs `B => A`).
@@ -68,7 +81,9 @@ Verify arithmetic, monotonic deadline/wrap safety (local monotonic clocks isolat
 Verify safety (`TypeOK`, disjoint ownership, epoch/generation fencing against stale ABA callbacks, `k/N` partial-init rollback, **Drain-Before-Free teardown** without freeing while workers/callbacks remain active, lossless control vs. counted lossy rings, capability-mismatch safety) and fairness-guarded liveness under recurrent faults:
 
 1. **Mandatory `1:1` Paired `_Buggy.cfg` Falsification**: Pair every `Enable*`/`Fix*` defense toggle `1:1` with a `*_Buggy*.cfg` run (`Enable* = FALSE`) failing naturally on the exact target invariant (zero Flag-Echo mutations `IF guard THEN safe ELSE bad' = TRUE`).
-2. **Static Unreferenced-Action, `1:1` Toggle, Coverage & Caller Audit**: Run `run_tlc.py` (enforces bounded `--timeout-sec`, `-coverage 1` with 0 dead actions, static `1:1` `Enable*`/`Fix*` toggle mutation coverage, and static transitive reachability from `Spec`/`Next`) and verify `>= 1` non-test production caller per defended hook with no self-clobbering overwrite.
+2. **Static Unreferenced-Action, `1:1` Toggle, Coverage & Caller Audit**:
+   - Run `run_tlc.py` to enforce bounded `--timeout-sec`, `-coverage 1` with 0 dead actions, static `1:1` `Enable*`/`Fix*` toggle mutation coverage, and static transitive reachability from `Spec`/`Next`.
+   - Verify `>= 1` non-test production caller per defended hook with no self-clobbering overwrite.
 
 ---
 
@@ -76,13 +91,18 @@ Verify safety (`TypeOK`, disjoint ownership, epoch/generation fencing against st
 
 Apply these five calibration rules to every SMT or TLA+ model:
 
-1. **Atomicity, Topology & Outer-Entry Fidelity**: Split across lock releases, non-atomic read-check-write, non-atomic multi-variable publication, async/IO hops, state-commit vs. notification, multi-step `k/N` init vs. reverse rollback, and timeout/cancel/error paths. Serialize co-hosted actors sharing an executor/lock, route via outermost wrappers, and model loss/reorder/partial failure.
-2. **Hostile Environment & Assumption Ledger with Lower-Level Handoff**: Model adversarial recurrent faults (reorder, duplicate, loss, ABA, cancel, crash/restart, unknown/mismatched wire capabilities). Log every excluded fault, fairness premise, or folded-out `atomicity`/`abstraction` detail in `assumptions[]` with `file:line`/contract backing AND an explicit **Lower-Level Verifier Handoff** (`loom`/CBMC/sanitizer/parity/durability/targeted test). Never add `SF` purely to force green liveness.
+1. **Atomicity, Topology & Outer-Entry Fidelity**:
+   - Split across lock releases, non-atomic read-check-write, non-atomic multi-variable publication, async/IO hops, state-commit vs. notification, multi-step `k/N` init vs. reverse rollback, and timeout/cancel/error paths.
+   - Serialize co-hosted actors sharing an executor/lock, route via outermost wrappers, and model loss/reorder/partial failure.
+2. **Hostile Environment & Assumption Ledger with Lower-Level Handoff**:
+   - Model adversarial recurrent faults (reorder, duplicate, loss, ABA, cancel, crash/restart, unknown/mismatched wire capabilities); never add `SF` purely to force green liveness.
+   - Log every excluded fault, fairness premise, or folded-out `atomicity`/`abstraction` detail in `assumptions[]` with `file:line`/contract backing.
+   - Pair each logged assumption with an explicit **Lower-Level Verifier Handoff** (`loom`/CBMC/sanitizer/parity/durability/targeted test).
 3. **Small-Scope Minimums & Dynamic Lifecycle**: Use `>= 2` actors, `>= 3` epochs for ABA, `C >= 2` with `>= C + 1` requests for exhaustion/eviction, exact `QF_BV` widths, and interleaved dynamic lifecycle transitions (`Create/Open`, `Destroy/Close`, `Reconfigure`) rather than static `Init`.
 4. **Five-Way Fidelity Calibration**:
    - Zero dead/unreferenced actions + reachable positive/recovery milestones + `>= 1` production caller;
    - `1:1` anti-Flag-Echo `_Buggy.cfg` kills + manual trace plausibility check against real code (`plausibility_checked: true`);
-   - Bidirectional traceability (`action_anchors[]` forward AND reverse code-to-model entry audit);
+   - Bidirectional traceability (`action_anchors[]` forward AND reverse code-to-model entry audit); attach `symbol`/`match` (or `path:line#<symbol_or_snippet>`) on `action_anchors[]`, `smt_proofs[].anchors`, and `assumptions[].evidence` so shifted line numbers outside the `±3`-line window trigger `Drift` instead of silently passing;
    - Two-sided necessary-and-sufficient guard exactness + `Advertised(s) => Admissible(s)` over shared fixtures;
    - Optional deterministic trace replay tests asserting exact error variants and end-of-test conservation.
 5. **Red-Flag Veto**: Reject models failing any rule above; see [references/audit-templates.md](./references/audit-templates.md).

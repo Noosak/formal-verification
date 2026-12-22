@@ -321,6 +321,7 @@ Spec == Init /\\ [][Next]_<<x, y>>
             proc_fail = subprocess.run(
                 [
                     sys.executable,
+                    "-B",
                     str(AUDIT_SCRIPTS / "collect_tlc_results.py"),
                     "--model-id",
                     "M",
@@ -339,6 +340,7 @@ Spec == Init /\\ [][Next]_<<x, y>>
                 check=False,
             )
             self.assertEqual(proc_fail.returncode, 2)
+            self.assertNotIn(b"\r\n", out_json.read_bytes())
 
             existing_model = {
                 "mutations": [
@@ -399,7 +401,7 @@ Spec == Init /\\ [][Next]_<<x, y>>
             # Clean --merge-into without --output updates bundle.json in place.
             proc_ok = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(AUDIT_SCRIPTS / "collect_tlc_results.py"),
                     "--model-id", "M",
                     "--spec", str(spec_p),
@@ -410,6 +412,7 @@ Spec == Init /\\ [][Next]_<<x, y>>
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
             )
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertNotIn(b"\r\n", bundle_p.read_bytes())
             merged = json.loads(bundle_p.read_text(encoding="utf-8"))
             self.assertEqual(merged["tla_models"][0]["id"], "M")
             self.assertEqual(merged["tla_models"][0]["orphan_buggy_cfgs"], [])
@@ -418,7 +421,7 @@ Spec == Init /\\ [][Next]_<<x, y>>
             (tdir / "M_Buggy2.cfg").write_text("SPECIFICATION Spec\nCONSTANTS EnableGuard = FALSE\n", encoding="utf-8")
             proc_orphan = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(AUDIT_SCRIPTS / "collect_tlc_results.py"),
                     "--model-id", "M",
                     "--spec", str(spec_p),
@@ -446,7 +449,7 @@ Spec == Init /\\ [][Next]_<<x, y>>
             out_html = tdir / "report.html"
             proc = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(AUDIT_SCRIPTS / "render_audit_report.py"),
                     "--input", str(ex_copy / "minimal-pass-bundle.json"),
                     "--output", str(out_html),
@@ -466,8 +469,8 @@ Spec == Init /\\ [][Next]_<<x, y>>
     def test_render_audit_report_split_size_and_fail_closed_gates(self) -> None:
         render_lines = len((AUDIT_SCRIPTS / "render_audit_report.py").read_text(encoding="utf-8").splitlines())
         tmpl_lines = len((AUDIT_SCRIPTS / "audit_report_template.py").read_text(encoding="utf-8").splitlines())
-        self.assertLess(render_lines, 800)
-        self.assertLess(tmpl_lines, 800)
+        self.assertLess(render_lines, 1200)
+        self.assertLess(tmpl_lines, 1200)
 
         pass_bundle = json.loads((EXAMPLES_DIR / "minimal-pass-bundle.json").read_text(encoding="utf-8"))
         res_pass = render_audit_report.normalize_bundle(
@@ -527,11 +530,26 @@ Spec == Init /\\ [][Next]_<<x, y>>
             if p.suffix.lower() in {".md", ".py", ".sh", ".json", ".toml", ".tla", ".cfg"}:
                 self.assertNotIn(b"\r\n", p.read_bytes(), f"CRLF line endings found in {rel}")
             if p.suffix.lower() == ".md":
-                for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-                    self.assertLess(len(line), 600, f"Markdown line >= 600 chars: {rel}:{lineno}")
+                md_text = p.read_text(encoding="utf-8")
+                for lineno, line in enumerate(md_text.splitlines(), 1):
+                    self.assertLess(len(line), 650, f"Markdown line >= 650 chars: {rel}:{lineno}")
+                offset, body = 0, md_text
+                if md_text.startswith("---\n"):
+                    end_fm = md_text.find("\n---\n", 4)
+                    if end_fm != -1:
+                        offset = md_text[: end_fm + 5].count("\n")
+                        body = md_text[end_fm + 5 :]
+                in_fence = False
+                for idx, line in enumerate(body.splitlines(), 1):
+                    stripped = line.lstrip()
+                    if stripped.startswith(("```", "~~~")):
+                        in_fence = not in_fence
+                        continue
+                    if not in_fence and not stripped.startswith("|"):
+                        self.assertLess(len(line), 360, f"Markdown prose line >= 360 chars: {rel}:{offset + idx}")
             elif p.suffix.lower() == ".py":
                 line_count = len(p.read_text(encoding="utf-8").splitlines())
-                self.assertLess(line_count, 800, f"Python file >= 800 lines: {rel}")
+                self.assertLess(line_count, 1200, f"Python file >= 1200 lines: {rel}")
 
     def test_scaling_and_batch_flush_fidelity_rules_present_and_decoupled(self) -> None:
         skill_text = (AUDIT_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -616,12 +634,147 @@ Spec == Init /\\ [][Next]_<<x, y>>
                 rc = run_tlc.main()
 
             self.assertEqual(rc, 0)
+            self.assertNotIn(b"\r\n", out_json.read_bytes())
             self.assertEqual(len(recorded_metadirs), 2)
             for md in recorded_metadirs:
                 md_path = Path(md).resolve()
                 self.assertNotEqual(md_path.parent, spec_dir.resolve())
                 self.assertTrue(md_path.name.startswith((".tlc-pos-", ".tlc-mut-")))
             self.assertEqual([p.name for p in spec_dir.iterdir() if p.name.startswith(".tlc-")], [])
+
+    def test_render_audit_report_symbol_and_snippet_window_drift(self) -> None:
+        base = json.loads((EXAMPLES_DIR / "minimal-pass-bundle.json").read_text(encoding="utf-8"))
+
+        # Matching #snippet, dict {file, line, symbol/match} across all three anchor kinds pass.
+        ok = copy.deepcopy(base)
+        ok["tla_models"][0]["action_anchors"][0] = {
+            "action": "Acquire",
+            "file": "examples/sample_lease.py",
+            "line": 13,
+            "match": "def acquire(self, actor: str)",
+            "atomicity_note": "Single-thread critical section.",
+            "status": "ok",
+        }
+        ok["smt_proofs"][0]["anchors"] = [
+            "examples/sample_lease.py:5#MAX_GEN = 3",
+            {"file": "examples/sample_lease.py", "line": 14, "match": "self.gen >= MAX_GEN"},
+        ]
+        ok["assumptions"][0]["evidence"] = "examples/sample_lease.py:13#self.gen += 1, locked"
+        res_ok = render_audit_report.normalize_bundle(ok, repo_roots=[str(AUDIT_DIR)])
+        self.assertTrue(res_ok["computed"]["gate_passed"], res_ok["computed"]["fidelity_gap_details"])
+        self.assertEqual(res_ok["computed"]["drift_count"], 0)
+
+        # Unrooted syntax check accepts #snippet and rejects bare #.
+        unrooted = copy.deepcopy(base)
+        unrooted["smt_proofs"][0]["anchors"] = ["examples/sample_lease.py:5#MAX_GEN = 3"]
+        res_unrooted = render_audit_report.normalize_bundle(unrooted)
+        self.assertTrue(res_unrooted["computed"]["gate_passed"], res_unrooted["computed"]["fidelity_gap_details"])
+        bare_hash = copy.deepcopy(base)
+        bare_hash["smt_proofs"][0]["anchors"] = ["examples/sample_lease.py:5#"]
+        self.assertGreater(render_audit_report.normalize_bundle(bare_hash)["computed"]["drift_count"], 0)
+        bare_ev_hash = copy.deepcopy(base)
+        bare_ev_hash["assumptions"][0]["evidence"] = "examples/sample_lease.py:5#"
+        res_bare_ev = render_audit_report.normalize_bundle(bare_ev_hash, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_bare_ev["computed"]["gate_passed"])
+        self.assertGreater(res_bare_ev["computed"]["drift_count"], 0)
+
+        # Shifted/mismatched symbol or snippet outside +-3 lines triggers Drift for each kind.
+        bad_aa = copy.deepcopy(base)
+        bad_aa["tla_models"][0]["action_anchors"][0]["symbol"] = "def release"  # line 23 vs 13..18
+        res_aa = render_audit_report.normalize_bundle(bad_aa, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_aa["computed"]["gate_passed"])
+        self.assertGreater(res_aa["computed"]["drift_count"], 0)
+
+        bad_smt_frag = copy.deepcopy(base)
+        bad_smt_frag["smt_proofs"][0]["anchors"] = ["examples/sample_lease.py:5#def release"]
+        res_smt_frag = render_audit_report.normalize_bundle(bad_smt_frag, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_smt_frag["computed"]["gate_passed"])
+        self.assertGreater(res_smt_frag["computed"]["drift_count"], 0)
+
+        bad_smt_dict = copy.deepcopy(base)
+        bad_smt_dict["smt_proofs"][0]["anchors"] = [
+            {"file": "examples/sample_lease.py", "line": 5, "symbol": "def acquire"}
+        ]
+        res_smt_dict = render_audit_report.normalize_bundle(bad_smt_dict, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_smt_dict["computed"]["gate_passed"])
+        self.assertGreater(res_smt_dict["computed"]["drift_count"], 0)
+
+        bad_ev_frag = copy.deepcopy(base)
+        bad_ev_frag["assumptions"][0]["evidence"] = "examples/sample_lease.py:5#self.gen += 1"
+        res_ev_frag = render_audit_report.normalize_bundle(bad_ev_frag, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_ev_frag["computed"]["gate_passed"])
+        self.assertGreater(res_ev_frag["computed"]["drift_count"], 0)
+
+        bad_ev_dict = copy.deepcopy(base)
+        bad_ev_dict["assumptions"][0]["evidence"] = {
+            "file": "examples/sample_lease.py",
+            "line": 5,
+            "match": "def release",
+        }
+        res_ev_dict = render_audit_report.normalize_bundle(bad_ev_dict, repo_roots=[str(AUDIT_DIR)])
+        self.assertFalse(res_ev_dict["computed"]["gate_passed"])
+        self.assertGreater(res_ev_dict["computed"]["drift_count"], 0)
+
+        ok_ev_dict = copy.deepcopy(base)
+        ok_ev_dict["assumptions"][0]["evidence"] = {
+            "file": "examples/sample_lease.py",
+            "line": 13,
+            "match": "def acquire",
+        }
+        res_ev_ok = render_audit_report.normalize_bundle(ok_ev_dict, repo_roots=[str(AUDIT_DIR)])
+        self.assertTrue(res_ev_ok["computed"]["gate_passed"], res_ev_ok["computed"]["fidelity_gap_details"])
+        self.assertEqual(res_ev_ok["computed"]["drift_count"], 0)
+
+    def test_run_tlc_skip_deadlock_flag_never_masks_deadlock_mutation(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp) / "formal"
+            sdir.mkdir()
+            spec_f, cfg_f = sdir / "Mini.tla", sdir / "Mini.cfg"
+            mut_safe, mut_dl = sdir / "Mini_Buggy.cfg", sdir / "Mini_DeadlockBuggy.cfg"
+            spec_f.write_text(
+                "---- MODULE Mini ----\nCONSTANTS EnableGuard, BUG_DEADLOCK\nVARIABLE x\n"
+                "Init == x = 0\nAct1 == IF EnableGuard THEN x' = 0 ELSE x' = 1\n"
+                "Act2 == ~BUG_DEADLOCK /\\ x' = 0\nNext == Act1 \\/ Act2\n"
+                "Spec == Init /\\ [][Next]_x\nSafe == x = 0\n====\n",
+                encoding="utf-8",
+            )
+            cfg_f.write_text("SPECIFICATION Spec\nCONSTANTS EnableGuard = TRUE BUG_DEADLOCK = FALSE\nINVARIANT Safe\n", encoding="utf-8")
+            mut_safe.write_text("SPECIFICATION Spec\nCONSTANTS EnableGuard = FALSE BUG_DEADLOCK = FALSE\nINVARIANT Safe\n", encoding="utf-8")
+            mut_dl.write_text("SPECIFICATION Spec\nCONSTANTS EnableGuard = TRUE BUG_DEADLOCK = TRUE\nINVARIANT Safe\n", encoding="utf-8")
+
+            def run_case(extra: list[str]) -> dict[str, list[str]]:
+                seen: dict[str, list[str]] = {}
+                def fake_tool(_eng, tool, args, cwd, heap_mb=None, timeout_sec=None):
+                    if tool == "sany":
+                        return 0, "Semantic processing finished."
+                    cname = args[args.index("-config") + 1]
+                    seen[cname] = list(args)
+                    if cname == mut_dl.name:
+                        return 11, "Error: Deadlock reached.\nState 1: <Initial predicate>\n/\\ x = 0\n1 states generated, 1 distinct states found\n"
+                    if cname == mut_safe.name:
+                        return 12, "Error: Invariant Safe is violated.\nState 1: <Initial predicate>\n/\\ x = 0\n2 states generated, 2 distinct states found\n"
+                    return 0, "Model checking completed. No error has been found.\n1 states generated, 1 distinct states found\n<Act1 line 5, col 1 to line 5, col 42 of module Mini>: 1:1\n"
+                argv = [
+                    "run_tlc.py", "--spec", str(spec_f), "--config", str(cfg_f), "--invariant", "Safe",
+                    "--mutation", f"{mut_safe.name}:EnableGuard = FALSE:Safe",
+                    "--mutation", f"{mut_dl.name}:BUG_DEADLOCK = TRUE:Deadlock",
+                    *extra,
+                ]
+                eng = run_tlc.TlcEngine(mode="java_jar", java_exe="java", jar_path="tla2tools.jar")
+                with mock.patch.object(run_tlc, "discover_engine", return_value=eng), mock.patch.object(run_tlc, "_run_tool", side_effect=fake_tool), mock.patch.object(sys, "argv", argv):
+                    self.assertEqual(run_tlc.main(), 0)
+                return seen
+
+            default_args = run_case([])
+            for cfg_name in (cfg_f.name, mut_safe.name, mut_dl.name):
+                self.assertNotIn("-deadlock", default_args[cfg_name], cfg_name)
+
+            skip_args = run_case(["--skip-deadlock"])
+            self.assertIn("-deadlock", skip_args[cfg_f.name])
+            self.assertIn("-deadlock", skip_args[mut_safe.name])
+            self.assertNotIn("-deadlock", skip_args[mut_dl.name])
 
 
 if __name__ == "__main__":

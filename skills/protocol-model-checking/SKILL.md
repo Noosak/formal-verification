@@ -18,10 +18,16 @@ Best for: sliding-window transport, resource borrow/return ownership, producer/c
    - **Ownership uniqueness**: No resource ID is simultaneously owned by two actors (e.g. pending queue, in-flight window, and free set are pairwise disjoint, and their union equals `0..MaxItems-1`).
    - **No ghost/duplicate completion**: Every acknowledged/completed sequence number was actually sent and not yet retired.
    - **Deadline monotonicity / no leak**: Cancelled or timed-out entries always return to the free set.
-3. **Model dynamic lifecycles, topology & outer-entry paths**: Interleave admission, recovery, teardown, and reconfiguration; match serialization domains, route through outermost entries, and split async dispatch into dequeue (unlocked) -> callback (locked) while keeping `Rearm`/`Stop` enabled. For async worker queues or coalescing persistence, model `pending_count` occupancy and monotonic `write_seq` vs `flushed_seq` compare-clear instead of a single boolean `busy`/`clear_dirty()`.
+3. **Model dynamic lifecycles, topology & outer-entry paths**:
+   - Interleave admission, recovery, teardown, and reconfiguration; match serialization domains and route through outermost entries.
+   - Split async dispatch into dequeue (unlocked) -> callback (locked) while keeping `Rearm`/`Stop` enabled.
+   - For async worker queues or coalescing persistence, model `pending_count` occupancy and monotonic `write_seq` vs `flushed_seq` compare-clear instead of a single boolean `busy`/`clear_dirty()`.
    - For lazy state-restoration shadow flags (`used`/`dirty`), update them at the single lowest transport/register choke point (covering raw passthrough ops) keyed per target/endpoint. For framed byte streams over an SPSC ring kept open across pause/resume/reconfig, model partial-header consumption (`1..hdr_len-1` bytes).
 4. **Model hostile/recurrent faults & non-interference**: Explicitly model loss, reorder, duplication, partial failure on completion-dependent state resets, arbitrary scheduling across independent domains, and recurrent faults so liveness under `WF_vars(Next)` is non-vacuous. Assert non-interference whenever state machines share mutable state or budgets.
-5. **Verify `1:1` anti-flag-echo mutations & hand off seams**: Pair every `Enable*`/`Fix*`/`Enforce*` (`= FALSE`) and `BUG_*` (`= TRUE`) toggle `1:1` with a distinct, non-no-op `*_Buggy*.cfg` mutation that fails naturally (never Flag-Echo `IF guard THEN safe ELSE bad' = TRUE`). Require `on_disk_buggy_cfgs == executed_mutations == killed_mutations` with zero orphan `*_Buggy*.cfg` files; static lint never substitutes for TLC execution counts. Hand off folded-out seams to `loom`, `CBMC`, or unit tests.
+5. **Verify `1:1` anti-flag-echo mutations & hand off seams**:
+   - Pair every `Enable*`/`Fix*`/`Enforce*` (`= FALSE`) and `BUG_*` (`= TRUE`) toggle `1:1` with a distinct, non-no-op `*_Buggy*.cfg` mutation that fails naturally (never Flag-Echo `IF guard THEN safe ELSE bad' = TRUE`).
+   - Require `on_disk_buggy_cfgs == executed_mutations == killed_mutations` with zero orphan `*_Buggy*.cfg` files; static lint never substitutes for TLC execution counts.
+   - Hand off folded-out seams to `loom`, `CBMC`, or unit tests.
 6. **Run TLC + static unreferenced-action gate**: Run `run_tlc.py` (enforces zero unreferenced `.tla` action operators omitted from `Spec`/`Next`, `-coverage 1`, and parallel `_Buggy` kills) or `tlc`:
    ```bash
    tlc -cleanup -workers auto -coverage 1 -config Spec.cfg Spec.tla

@@ -10,10 +10,15 @@ Use the connected **`z3_smt`** MCP server (`prove_property` and `check_smt2`) to
 ## Standard workflow
 
 ### Step 1. Translate the exact machine semantics & parse source constants
-Match the implementation's *actual* types — do not replace fixed-width integers with unbounded math `Int`/`QF_LIA` when subtraction, addition, narrowing casts (e.g. `(u16)(x + pad)`), or multi-byte access tails (`ZeroExt(addr) + width <= 2^W`) can wrap — and parse constants, bit-widths, and guard thresholds programmatically from real source (`ANCHOR DRIFT` failure on mismatch) rather than hand-copying literals. Never assume the theorem's conclusion (e.g., `assume(ops <= limit)` to prove `ops <= limit`) or leave guard formulas unanchored from production code:
+Match the implementation's *actual* types and anchor every extracted constant to real source:
+- Do not replace fixed-width integers with unbounded `Int`/`QF_LIA` when subtraction, addition, narrowing casts (e.g. `(u16)(x + pad)`), or multi-byte access tails (`ZeroExt(addr) + width <= 2^W`) can wrap.
+- Parse constants, bit-widths, and guard thresholds programmatically from real source (`ANCHOR DRIFT` failure on mismatch) rather than hand-copying literals.
+- Never assume the theorem's conclusion (e.g., `assume(ops <= limit)` to prove `ops <= limit`) or leave guard formulas unanchored from production code.
 - Unsigned `u16` / `u32` / `u64` -> `(_ BitVec 16)` / `(_ BitVec 32)` / `(_ BitVec 64)` with `bvadd`, `bvsub`, `bvult`, `bvule`, `bvugt`, `bvlshr`, `bvshl`, `bvand`, `bvor`.
 - Signed `i32` / `i64` -> `bvslt`, `bvsle`, `bvashr`, plus explicit overflow checks (`(not (= a #x80000000))` when negating/dividing).
 - Ring buffers / arrays -> `(Array (_ BitVec 32) (_ BitVec 8))` or bounded indices with modulo/power-of-two masking.
+- Anchor bindings must point at the actual call-site or guard expression (never bare `extern` declarations, prototypes, or comments).
+- Check wider-to-narrower platform integer casts (e.g., 64-bit `usize` -> 32-bit `u32` or `size_t` -> `uint32_t`) using exact `QF_BV` narrowing bounds backed by runtime `try_from` / `<= size_of::<T>()` guards.
 
 ### Step 2. Always use `prove_property` (or `prove_batch`) with `check_vacuity=True`
 Pass declarations and domain preconditions in `declarations_and_assumptions_smt2`, and the target safety/equivalence claim in `property_smt2`:
@@ -47,7 +52,9 @@ Encode the implementation's exact state enum and guard predicates; prove:
 2. Mutually exclusive branches never overlap (`not (guard_a /\ guard_b)`).
 3. Every valid input matches at least one defined transition when totality is required.
 4. **Idempotent trigger consumption**: once a causal trigger or event window is consumed by a transition, it is cleared or invalidated so repeated/cascading evaluations of the same episode cannot fire the effect more than once.
-5. **Necessary-and-sufficient guard exactness & polarity check**: prove both post-action invariant safety AND that the exact code guard triggers only when its required triggering condition holds, never prematurely or unconditionally. Explicitly verify implication polarity and non-tautology (`A => B` vs `B => A`) so reversed or vacuously true implications never pass.
+5. **Necessary-and-sufficient guard exactness & polarity check**:
+   - Prove both post-action invariant safety AND that the exact code guard triggers only when its required triggering condition holds, never prematurely or unconditionally.
+   - Explicitly verify implication polarity and non-tautology (`A => B` vs `B => A`) so reversed or vacuously true implications never pass.
 6. **Published-vs-enforced contract coherence (`Advertised(s) => Admissible(s)`)**: any capability, limit, or readiness value exported across a module boundary must imply acceptance by the internal admission guard across all reachable states; validate cross-boundary contracts against shared fixtures/vectors rather than symmetric mocks.
 
 #### E. Optional recipe: rate/capacity envelopes & recurrent-fault progress (queueing / rate-regulated systems only)

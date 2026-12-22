@@ -301,9 +301,9 @@ def main() -> int:
                 break
         if not replaced:
             models.append(entry)
-        out_path.write_text(json.dumps(bundle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        out_path.write_text(json.dumps(bundle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     else:
-        out_path.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        out_path.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
     killed = sum(1 for m in entry["mutations"] if m["killed"])
     gate_ok = (

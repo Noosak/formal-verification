@@ -278,6 +278,11 @@ def main() -> int:
     )
     parser.add_argument("--skip-coverage", action="store_true", help="Omit -coverage 1 on positive run")
     parser.add_argument(
+        "--skip-deadlock",
+        action="store_true",
+        help="Pass -deadlock to TLC on positive runs and non-Deadlock mutations",
+    )
+    parser.add_argument(
         "--allow-unused-ops",
         action="store_true",
         help="Do not fail when unreferenced TLA+ action operators are omitted from Next/Spec",
@@ -451,6 +456,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix=f".tlc-pos-{model_id}-", dir=meta_parent) as tmp_meta:
         meta_arg = str(Path(tmp_meta)) if use_os_temp else Path(tmp_meta).name
         pos_args = ["-cleanup", "-metadir", meta_arg, "-workers", str(args.workers)]
+        if args.skip_deadlock:
+            pos_args.append("-deadlock")
         if not args.skip_coverage:
             pos_args.extend(["-coverage", "1"])
         pos_args.extend(["-config", _rel_cfg(cfg_path), spec_path.name])
@@ -497,6 +504,8 @@ def main() -> int:
                 _rel_cfg(m_cfg),
                 spec_path.name,
             ]
+            if args.skip_deadlock and expected_inv != "Deadlock":
+                m_args.append("-deadlock")
             _rc_m, out_m = _run_tool(
                 engine,
                 "tlc",
@@ -547,9 +556,9 @@ def main() -> int:
                     break
             if not replaced:
                 models.append(entry)
-            target_out.write_text(json.dumps(bundle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            target_out.write_text(json.dumps(bundle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         else:
-            target_out.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            target_out.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
     killed = sum(1 for m in entry["mutations"] if m["killed"])
     print(

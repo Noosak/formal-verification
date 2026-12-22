@@ -14,7 +14,9 @@ Before expanding implementation code on a new subsystem, protocol, state machine
    - Prove exported guarantees (concurrency limits, frame bounds, alignment, readiness queries) hold unconditionally across **all** supported/negotiated runtime granularities (quantified over block, packet, page, or word sizes — never one default).
    - Consolidate duplicate wrappers, codecs, or formulas into one canonical decision source across both parallel tracks and single-track splits (`Extract-and-Retire`, locking unavoidable cross-layer mirrors with compile-time equality asserts) instead of proving copies.
 2. **Falsify the abstract design upfront**: Encode bounds/wrap/guard invariants in Z3 and ownership, partial-init rollback, capability-negotiation, and cancellation interleavings in TLA+ directly from the ADR/spec before writing code.
-3. **Separate discrete formal models from runtime/physical execution**: Discrete proofs verify logic, bit-vectors, and step models; pair them with empirical checks, **Cross-Backend Numerical Parity & `NaN`/`Inf`/Subnormal Poison Isolation**, and **Crash-Consistent Durable Storage** checks (`write-temp -> fsync -> atomic rename` or A/B slots + integrity headers) whenever code touches those boundaries.
+3. **Separate discrete formal models from runtime/physical execution**:
+   - Discrete proofs verify logic, bit-vectors, and step models; pair them with empirical checks whenever code touches runtime or physical boundaries.
+   - Add **Cross-Backend Numerical Parity & `NaN`/`Inf`/Subnormal Poison Isolation** and **Crash-Consistent Durable Storage** checks (`write-temp -> fsync -> atomic rename` or A/B slots + integrity headers) on those boundaries.
 
 ## 1. Decide whether formal verification earns its cost
 

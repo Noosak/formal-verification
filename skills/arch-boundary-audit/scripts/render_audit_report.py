@@ -224,20 +224,34 @@ def _parse_repo_roots(raw_roots: list[str]) -> tuple[Path | None, dict[str, Path
     return default_root, named_roots
 
 
-def _check_anchor_syntax(anchor_text: str, require_line: bool = True) -> tuple[str, int | None, int | None] | str:
-    """Validate anchor format strictly (never fail-open on malformed strings)."""
+def _extract_anchor(entry: Any) -> tuple[str, str | None]:
+    if isinstance(entry, dict):
+        ref = str(entry.get("file") or entry.get("path") or "").strip()
+        line = entry.get("line")
+        if ref and line is not None and not re.search(r":\d+(?:(?:\.\.|-)\d+)?(?:#.*)?$", ref):
+            ref = f"{ref}:{str(line).strip()}"
+        sym = entry.get("symbol") or entry.get("match")
+        return ref, (str(sym).strip() if sym is not None and str(sym).strip() else None)
+    return str(entry).strip(), None
+
+
+def _check_anchor_syntax(anchor_text: str, require_line: bool = True) -> tuple[str, int | None, int | None, str | None] | str:
     cleaned = anchor_text.strip()
     if not cleaned:
         return "empty anchor"
-    m = ANCHOR_LOC_RE.match(cleaned)
+    loc_part, sep, frag_raw = cleaned.partition("#")
+    frag = frag_raw.strip() or None
+    if sep and frag is None:
+        return f"empty #symbol/match fragment in '{cleaned}'"
+    m = ANCHOR_LOC_RE.match(loc_part.strip())
     if not m:
-        return f"malformed anchor syntax '{cleaned}' (expected path:line or path:start..end)"
+        return f"malformed anchor syntax '{cleaned}' (expected path:line[#symbol] or path:start..end)"
     rel_path = m.group("path").replace("\\", "/").lstrip("./")
     start = int(m.group("start")) if m.group("start") else None
     end = int(m.group("end")) if m.group("end") else start
     if require_line and start is None:
         return f"anchor '{cleaned}' missing required :line span"
-    return rel_path, start, end
+    return rel_path, start, end, frag
 
 
 def _verify_single_anchor(
@@ -247,11 +261,11 @@ def _verify_single_anchor(
     symbol: str | None = None,
     require_line: bool = True,
 ) -> str | None:
-    """Verify a `path:start[..end]` source anchor exists and line bounds/symbol match."""
+    """Verify a `path:start[..end][#symbol]` anchor exists and line bounds/symbol match."""
     parsed = _check_anchor_syntax(anchor_text, require_line=require_line)
     if isinstance(parsed, str):
         return parsed
-    rel_path, start, end = parsed
+    rel_path, start, end, frag = parsed
 
     candidates: list[Path] = []
     if "/" in rel_path:
@@ -268,7 +282,6 @@ def _verify_single_anchor(
     target = next((c for c in candidates if c.is_file()), None)
     if target is None:
         return f"anchored file not found: '{rel_path}'"
-
     if start is not None:
         try:
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -276,12 +289,11 @@ def _verify_single_anchor(
             return f"failed reading '{rel_path}': {exc}"
         if start < 1 or start > len(lines) or (end is not None and (end < start or end > len(lines))):
             return f"anchor line out of range ({start}..{end} vs {len(lines)} lines) in '{rel_path}'"
-        if symbol and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", symbol.strip()):
-            lo = max(0, start - 4)
-            hi = min(len(lines), (end or start) + 3)
-            window = "\n".join(lines[lo:hi])
-            if symbol.strip() not in window:
-                return f"symbol '{symbol.strip()}' not found near {rel_path}:{start}..{end}"
+        win = "\n".join(ln.strip() for ln in lines[max(0, start - 4) : min(len(lines), (end or start) + 3)])
+        for tok in (frag, symbol):
+            needle = (tok or "").strip()
+            if needle and needle not in win:
+                return f"symbol '{needle}' not found near {rel_path}:{start}..{end}"
     return None
 
 
@@ -301,48 +313,53 @@ def verify_source_anchors(bundle: dict[str, Any], raw_roots: list[str]) -> tuple
     for n in bundle.get("nodes", []):
         nid = n.get("id", "<unnamed-node>")
         for a in n.get("anchors") or []:
-            fref = str(a.get("file", "")).strip()
+            fref, sym = _extract_anchor(a)
             if not fref:
                 continue
-            err = _validate(fref, symbol=a.get("symbol"), require_line=True)
+            err = _validate(fref, symbol=sym, require_line=True)
             if err:
                 a["status"] = "drift"
-                issues.append(f"node '{nid}' anchor '{a.get('symbol', fref)}': {err}")
-
+                issues.append(f"node '{nid}' anchor '{sym or fref}': {err}")
     for p in bundle.get("smt_proofs", []):
         pid = p.get("id", "<unnamed-smt>")
-        for fref in p.get("anchors") or []:
-            ref_str = str(fref).strip()
-            if not ref_str:
+        for raw_ref in p.get("anchors") or []:
+            fref, sym = _extract_anchor(raw_ref)
+            if not fref:
                 continue
-            err = _validate(ref_str, require_line=True)
+            err = _validate(fref, symbol=sym, require_line=True)
             if err:
                 smt_drift += 1
                 issues.append(f"SMT {pid}: {err}")
-
     for m in bundle.get("tla_models", []):
         mid = m.get("id", "<unnamed>")
         for aa in m.get("action_anchors") or []:
-            fref = str(aa.get("file", "")).strip()
+            fref, sym = _extract_anchor(aa)
             if not fref:
                 continue
-            err = _validate(fref, require_line=True)
+            err = _validate(fref, symbol=sym, require_line=True)
             if err:
                 aa["status"] = "drift"
                 issues.append(f"TLA+ {mid} action '{aa.get('action', '?')}': {err}")
-
     for a in bundle.get("assumptions", []):
         if str(a.get("status", "")).lower() != "backed":
             continue
-        ev = str(a.get("evidence", "")).strip()
-        if ev and (":" in ev or "/" in ev or "\\" in ev):
-            first_ref = ev.split(",")[0].strip().split(" ")[0].strip()
-            if re.search(r"\.[A-Za-z0-9_]+(?::\d+(?:(?:\.\.|-)\d+)?)?$", first_ref):
-                err = _validate(first_ref, require_line=True)
-                if err:
-                    a["status"] = "drift"
-                    issues.append(f"assumption {a.get('id', '?')}: {err}")
-
+        raw_ev = a.get("evidence", "")
+        if isinstance(raw_ev, dict):
+            fref, sym = _extract_anchor(raw_ev)
+            err = _validate(fref, symbol=sym, require_line=True) if fref else "empty evidence anchor"
+        else:
+            ev = str(raw_ev).strip()
+            first_ref = ev.split(",", 1)[0].strip() if ev and (":" in ev or "/" in ev or "\\" in ev) else ""
+            if first_ref and "#" not in first_ref:
+                first_ref = first_ref.split(" ", 1)[0].strip()
+            err = (
+                _validate(first_ref, require_line=True)
+                if re.search(r"\.[A-Za-z0-9_]+(?::\d+(?:(?:\.\.|-)\d+)?)?(?:#.*)?$", first_ref)
+                else None
+            )
+        if err:
+            a["status"] = "drift"
+            issues.append(f"assumption {a.get('id', '?')}: {err}")
     return issues, smt_drift
 
 
@@ -476,43 +493,24 @@ def normalize_bundle(
         and (e.get("from"), e.get("to")) not in viol_pairs
     )
     drift_anchors = sum(
-        1
-        for n in bundle["nodes"]
-        for a in n.get("anchors", [])
-        if a.get("status") not in (None, "ok") or not str(a.get("file", "")).strip()
+        1 for n in bundle["nodes"] for a in n.get("anchors", [])
+        if a.get("status") not in (None, "ok") or not _extract_anchor(a)[0]
     )
     drift_nodes_only = sum(
-        1
-        for n in bundle["nodes"]
-        if n.get("status") == "drift"
-        and not any(
-            a.get("status") not in (None, "ok") or not str(a.get("file", "")).strip()
-            for a in n.get("anchors", [])
-        )
+        1 for n in bundle["nodes"] if n.get("status") == "drift"
+        and not any(a.get("status") not in (None, "ok") or not _extract_anchor(a)[0] for a in n.get("anchors", []))
     )
     action_anchors_total = sum(len(m.get("action_anchors", [])) for m in bundle["tla_models"])
     action_anchors_drift = sum(
-        1
-        for m in bundle["tla_models"]
-        for aa in m.get("action_anchors", [])
-        if aa.get("status") not in (None, "ok")
-        or not str(aa.get("file", "")).strip()
-        or not str(aa.get("atomicity_note", "")).strip()
+        1 for m in bundle["tla_models"] for aa in m.get("action_anchors", [])
+        if aa.get("status") not in (None, "ok") or not _extract_anchor(aa)[0] or not str(aa.get("atomicity_note", "")).strip()
     )
     assumptions_total = len(bundle["assumptions"])
-    assumptions_drift = sum(
-        1
-        for a in bundle["assumptions"]
-        if str(a.get("status", "")).lower() == "drift"
-    )
+    assumptions_drift = sum(1 for a in bundle["assumptions"] if str(a.get("status", "")).lower() == "drift")
     assumptions_unbacked = sum(
-        1
-        for a in bundle["assumptions"]
+        1 for a in bundle["assumptions"]
         if str(a.get("status", "")).lower() not in ("backed", "contract", "ok", "drift")
-        or (
-            str(a.get("status", "")).lower() != "drift"
-            and not str(a.get("evidence", "")).strip()
-        )
+        or (str(a.get("status", "")).lower() != "drift" and not str(a.get("evidence", "")).strip())
     )
 
     layer_ids = {l.get("id") for l in bundle["layers"] if l.get("id")}
@@ -535,7 +533,7 @@ def normalize_bundle(
             fidelity_gap_details.append(
                 f"SMT {pid}: missing vacuity_checked=true or non-empty sat_witness"
             )
-        anchors = [a for a in (p.get("anchors") or []) if str(a).strip()]
+        anchors = [a for a in (p.get("anchors") or []) if _extract_anchor(a)[0]]
         if not anchors:
             fidelity_gap_details.append(f"SMT {pid}: missing file:line source anchors")
 
@@ -552,7 +550,7 @@ def normalize_bundle(
             if mid not in model_id_set:
                 fidelity_gap_details.append(f"node '{nid}': references unknown TLA+ '{mid}'")
         for a in n.get("anchors") or []:
-            if not str(a.get("file", "")).strip():
+            if not _extract_anchor(a)[0]:
                 fidelity_gap_details.append(
                     f"node '{nid}': anchor '{a.get('symbol', '?')}' missing file:line"
                 )
@@ -617,7 +615,7 @@ def normalize_bundle(
             fidelity_gap_details.append(f"{mid}: missing action_anchors source mapping")
         else:
             for aa in m["action_anchors"]:
-                if not str(aa.get("file", "")).strip() or not str(aa.get("atomicity_note", "")).strip():
+                if not _extract_anchor(aa)[0] or not str(aa.get("atomicity_note", "")).strip():
                     fidelity_gap_details.append(
                         f"{mid}: action_anchor '{aa.get('action', '?')}' missing file:line or atomicity_note"
                     )
@@ -638,7 +636,8 @@ def normalize_bundle(
                 cfg = mut.get("config", "Buggy.cfg")
                 if not mut.get("_inv_match"):
                     fidelity_gap_details.append(
-                        f"{mid} / {cfg}: expected_invariant '{mut.get('expected_invariant', '')}' != actual_invariant '{mut.get('actual_invariant', '')}'"
+                        f"{mid} / {cfg}: expected_invariant '{mut.get('expected_invariant', '')}'"
+                        f" != actual_invariant '{mut.get('actual_invariant', '')}'"
                     )
                 if not mut.get("_has_trace"):
                     fidelity_gap_details.append(
@@ -650,8 +649,13 @@ def normalize_bundle(
                     )
         if m.get("spec") and repo_roots:
             sp = str(m["spec"]).replace("\\", "/").lstrip("./")
-            sp_named = _named_roots[sp.split("/", 1)[0]] / sp.split("/", 1)[1] if "/" in sp and sp.split("/", 1)[0] in _named_roots else None
-            spec_on_disk = next((c for c in ([sp_named] if sp_named else []) + [r / sp for r in _spec_roots] if c and c.is_file()), None)
+            sp_named = (
+                _named_roots[sp.split("/", 1)[0]] / sp.split("/", 1)[1]
+                if "/" in sp and sp.split("/", 1)[0] in _named_roots
+                else None
+            )
+            cands = ([sp_named] if sp_named else []) + [r / sp for r in _spec_roots]
+            spec_on_disk = next((c for c in cands if c and c.is_file()), None)
             if spec_on_disk:
                 for ocfg in find_orphan_buggy_cfgs(spec_on_disk, [mut.get("config", "") for mut in muts]):
                     fidelity_gap_details.append(f"{mid}: unexecuted orphan _Buggy config on disk '{ocfg}'")
@@ -759,7 +763,7 @@ def main() -> int:
         redact_prefixes=args.redact_prefix,
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html_out, encoding="utf-8")
+    out_path.write_text(html_out, encoding="utf-8", newline="\n")
 
     c = data["computed"]
     gate_str = "PASSED" if c["gate_passed"] else "ATTENTION"

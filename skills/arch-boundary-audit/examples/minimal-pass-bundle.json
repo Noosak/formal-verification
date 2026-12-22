@@ -90,18 +90,21 @@
         {
           "action": "Acquire",
           "file": "examples/sample_lease.py:13..18",
+          "symbol": "def acquire",
           "atomicity_note": "Single-thread critical section incrementing gen before returning token.",
           "status": "ok"
         },
         {
           "action": "ForceReclaim",
           "file": "examples/sample_lease.py:20..21",
+          "symbol": "def force_reclaim",
           "atomicity_note": "Clears owner without resetting gen so stale tokens cannot match.",
           "status": "ok"
         },
         {
           "action": "Release",
           "file": "examples/sample_lease.py:23..27",
+          "symbol": "def release",
           "atomicity_note": "Verifies both owner and token_gen before releasing lease.",
           "status": "ok"
         }
