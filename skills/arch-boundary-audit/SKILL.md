@@ -126,6 +126,10 @@ Apply these five calibration rules to every SMT or TLA+ model:
 
 ## 6. Change Closure Discipline
 
+- **Default 3-Stage Remediation Closure**: When an audit surfaces multi-tier defects, remediate strictly in order (by severity within each stage):
+  1. **Stage 1 — Evaluation & Gate Benchmark**: Fix and calibrate DAG/Z3/TLA+ harnesses and drift checks first so subsequent edits face trustworthy gates.
+  2. **Stage 2 — Foundational Substrate**: Repair and seal lower-layer substrate modules second to lock shared invariants, bounds, and contracts.
+  3. **Stage 3 — Business & Consumer Alignment**: Align upper business and consumer modules last against the calibrated gates and sealed substrate.
 - **Post-Audit Re-Verification & Stale-Proof Retirement**: Whenever follow-up edits alter anchored bounds, guards, or contracts, re-verify affected proofs/tests or retire superseded checks immediately.
 - **No Silent Degradation & Fail-Closed Gates**: Automated gate runners require all configured pillars by default (`PARTIAL / UNVERIFIED` on opt-out, never `PASSED`).
 - **Complete Diffusion & Empirical Disclosure**: Disclose empirical boundary regimes exercised, `[Unverified Modified Target]` / `[Unverified Target Branch]` gaps, and exact verification counts alongside clickable links to the HTML report and code spans.
