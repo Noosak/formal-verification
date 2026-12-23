@@ -1,20 +1,58 @@
 ---
 name: protocol-model-checking
-description: "Short pitfall card for TLA+/TLC concurrent protocols, Rust loom/kani/proptest, and C CBMC bounded model checking."
+description: "Concurrent protocol and bounded code model-checking workflow using TLA+/TLC (for protocol, concurrency, and resource-handoff interleavings), Rust Kani/Loom/proptest, and C CBMC. Use when verifying sliding-window protocols, lock-free handoffs, resource ownership lifecycles, deadlock freedom, or bounded panic/memory safety."
 ---
 
-## Pitfalls & Red Lines
-- Start tiny (`MaxItems = 2..3`, `WindowSize = 2`, `>= 3` epochs for ABA); most races trigger at small bounds.
-- Split async dispatch into dequeue (unlocked) -> callback (locked); model loss, reorder, duplication, and `k/N` partial-init rollback.
-- Pair every `Enable*`/`Fix*` toggle `1:1` with a natural failing `*_Buggy.cfg`; ban Flag-Echo mutations (`IF guard THEN safe ELSE bad' = TRUE`).
-- Never add `SF` fairness hacks solely to pass liveness or disable actions with `FALSE /\`.
-- Always run TLC with `-coverage 1` (zero dead actions) and CBMC with `--unwinding-assertions` so truncated unwinds fail loudly.
-- Check folded-out memory-ordering seams with `loom`, `kani`, or targeted tests.
+# Protocol & Bounded Code Model Checking
 
-## Native Tools & Authoritative Sources
-- Native `tlc -cleanup -workers auto -coverage 1 -config Spec.cfg Spec.tla`.
-- Rust: `loom`, `proptest`, `cargo kani`.
-- C/C++: `cbmc verify_*.c target.c --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check --unwind 8 --unwinding-assertions`.
+Use this skill when bugs hide in **interleavings, reordering, retries, or resource lifecycles** rather than pure arithmetic.
 
-## Stop Boundaries
-- Bounded models prove only up to configured bounds and modeled atomicity; emit `[BLOCKED_MISSING_PREREQ]` when TLC/Kani/CBMC is absent.
+## 1. TLA+ / TLC for protocols, concurrent handoffs & state machines
+
+Best for: sliding-window transport, resource borrow/return ownership, producer/consumer handoffs, packet loss/duplication/reordering, reconnect/reset races, deadlock and liveness.
+
+### Modeling discipline
+1. **Keep the state space tiny first.** Start with small constants (`MaxItems = 2..3`, `WindowSize = 2`, `MaxSeq = 4`, `MaxRetransmits = 2`). Almost all protocol races manifest at `N = 2` or `N = 3`.
+2. **State crisp safety invariants (`INVARIANT`)**:
+   - **TypeOK**: Every variable stays within its legal domain.
+   - **Ownership uniqueness**: No resource ID is simultaneously owned by two actors (e.g. pending queue, in-flight window, and free set are pairwise disjoint, and their union equals `0..MaxItems-1`).
+   - **No ghost/duplicate completion**: Every acknowledged/completed sequence number was actually sent and not yet retired.
+   - **Deadline monotonicity / no leak**: Cancelled or timed-out entries always return to the free set.
+3. **Model dynamic lifecycles, topology & outer-entry paths**:
+   - Interleave admission, recovery, teardown, and reconfiguration; match serialization domains and route through outermost entries.
+   - Split async dispatch into dequeue (unlocked) -> callback (locked) while keeping `Rearm`/`Stop` enabled.
+   - For async worker queues or coalescing persistence, model `pending_count` occupancy and monotonic `write_seq` vs `flushed_seq` compare-clear instead of a single boolean `busy`/`clear_dirty()`.
+   - For lazy state-restoration shadow flags (`used`/`dirty`), update them at the single lowest transport/register choke point (covering raw passthrough ops) keyed per target/endpoint. For framed byte streams over an SPSC ring kept open across pause/resume/reconfig, model partial-header consumption (`1..hdr_len-1` bytes).
+4. **Model hostile/recurrent faults & non-interference**: Explicitly model loss, reorder, duplication, partial failure on completion-dependent state resets, arbitrary scheduling across independent domains, and recurrent faults so liveness under `WF_vars(Next)` is non-vacuous. Assert non-interference whenever state machines share mutable state or budgets.
+5. **Verify `1:1` anti-flag-echo mutations & hand off seams**:
+   - Pair every `Enable*`/`Fix*`/`Enforce*` (`= FALSE`) and `BUG_*` (`= TRUE`) toggle `1:1` with a distinct, non-no-op `*_Buggy*.cfg` mutation that fails naturally (never Flag-Echo `IF guard THEN safe ELSE bad' = TRUE`).
+   - Require `on_disk_buggy_cfgs == executed_mutations == killed_mutations` with zero orphan `*_Buggy*.cfg` files.
+   - Hand off folded-out seams to `loom`, `CBMC`, or unit tests.
+6. **Run TLC with coverage and paired `_Buggy` kills**:
+   ```bash
+   python3 "<arch-boundary-audit-dir>/scripts/run_tlc.py" --spec Spec.tla --config Spec.cfg
+   # or directly via native TLC:
+   tlc -cleanup -workers auto -coverage 1 -config Spec.cfg Spec.tla
+   ```
+   Turn every TLC counterexample trace into a deterministic unit test in the real codebase.
+
+## 2. Rust code-level verification (`kani`, `loom`, `proptest`)
+- **`loom`** (pure Rust crate, runs with `cargo test`): Exhaustively permutes all valid atomic/mutex thread interleavings under C11/Rust memory ordering (`Acquire`/`Release`/`SeqCst`). Ideal for lock-free rings, slot allocators, and atomic state flags.
+- **`proptest`** (property-based testing with shrinking): Fast bridge for parser/codec round-trip invariants and randomized state-machine command sequences against a reference model.
+- **`kani` (`cargo kani`)** (bounded model checker on real Rust MIR): Write small `#[cfg(kani)] #[kani::proof]` harnesses with `#[kani::unwind(N)]` proving panic/overflow/bounds safety; isolate from OS/FFI I/O by testing pure core state/codec modules directly.
+
+## 3. C / C++ bounded model checking (`cbmc`)
+Best for embedded C packet parsers, ring buffers, DMA/slot tables, and pointer arithmetic. Write `verify_*.c` with `__CPROVER_assume(...)` and `__CPROVER_assert(...)`, then run:
+```bash
+cbmc verify_parser.c target.c --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check --unwind 8 --unwinding-assertions
+```
+**Always pass `--unwinding-assertions`** so CBMC fails loudly if loop unwinding was too small to cover all executions.
+
+## 4. Closing the loop
+- **Counterexample found**: reproduce in real code with a deterministic failing test first, fix root cause, re-run both model/checker and regression test.
+- **Proved within bounds**: report exact bounds (`MaxItems`, `unwind`, memory model), lower-level handoffs for folded-out seams, and unmodeled external boundaries.
+
+## Boundary & Stop Conditions
+- **Out of boundary**: Bounded TLA+/TLC, Kani, Loom, and CBMC prove interleavings only up to configured `MaxItems`/`unwind` under modeled atomicity, not physical wall-clock timing, analog noise, or unbounded heap behavior.
+- **Forbidden wrong defaults**: Never add `SF` fairness hacks solely to pass liveness, disable actions with `FALSE /\`, write Flag-Echo mutations, or drop CBMC `--unwinding-assertions`.
+- **Fail-closed stop**: Emit `[BLOCKED_MISSING_PREREQ]` / `PARTIAL / UNVERIFIED` when TLC/Kani/CBMC is unavailable.
