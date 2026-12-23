@@ -18,8 +18,7 @@ and the thin `scripts/run_tlc.py` runner (zero HTML/bundle scaffolding).
    upper-layer role names in lower core layers, and excluded modules in minimal builds.
 5. **Intra-Node Cohesion, Anti-Umbrella & Anti-Laundering**: Forbid `*common*`/`*misc*`
    umbrellas, multi-backend conditional monoliths, domain parsers in composition roots,
-   pass-through re-export laundering, global mutable callbacks, and shallow `<50L`
-   micro-splits (`pub(super)` field bags or `>=8`-param helpers).
+   pass-through re-export laundering, global mutable callbacks, and shallow micro-splits (leaked field bags or sprawling parameter lists).
 6. **Transitive Closure, Config/ABI Hygiene & Scanner Soundness**: Check transitive
    export closure, isolate raw build-config headers, tokenize literals safely, scan
    root + sub-packages without permanent file exemptions, and fail closed on `0` edges.
