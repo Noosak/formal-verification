@@ -33,7 +33,7 @@ Verify safety (`TypeOK`, disjoint ownership, epoch fencing, `k/N` rollback, Drai
 ```bash
 python3 "<skill_dir>/scripts/run_tlc.py" --spec Spec.tla --config Spec.cfg
 ```
-Enforces `SANY` pass, `distinct_states > 0`, `-coverage 1` with `0` dead actions, and `1:1` `*_Buggy*.cfg` kills. Confirm `>= 1` prod caller per defended hook with no self-clobbering overwrite.
+Enforces `SANY` pass, `distinct_states > 0`, `-coverage 1` with `0` dead actions, and `1:1` `*_Buggy*.cfg` kills. In Mode B, confirm `>= 1` prod caller per defended hook with no self-clobbering overwrite.
 
 ## 4. Five Calibration Rules (Modeling Fidelity)
 1. **Atomicity & Outer Entry**: Split across lock releases, non-atomic RMW, multi-var publish, async/IO hops, `k/N` init vs. rollback, and cancel/error paths; serialize shared-executor actors; route through outermost wrappers.

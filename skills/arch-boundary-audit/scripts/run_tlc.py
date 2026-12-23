@@ -122,9 +122,11 @@ def main(argv: list[str] | None = None) -> int:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(muts))) as ex:
             results = list(ex.map(lambda p: _run_mut(eng, cwd, spec.name, p, a.timeout, a.skip_deadlock), muts))
     killed = sum(1 for _, ok, _ in results if ok)
-    all_ok = pos_ok and killed == len(muts)
+    all_ok = pos_ok and len(muts) > 0 and killed == len(muts)
     print(f"TLC {'PASS' if all_ok else 'FAIL'} | spec={spec.name} | distinct_states={distinct} | dead_actions={len(dead)} | mutations_killed={killed}/{len(muts)}")
     if not all_ok:
+        if not muts:
+            print("  [MISSING MUTATIONS] zero *_Buggy*.cfg files found", file=sys.stderr)
         for name, ok, note in results:
             if not ok:
                 print(f"  [UNTOUCHED/FAILED MUTATION] {name}: {note}", file=sys.stderr)
