@@ -61,7 +61,9 @@ Verify safety (`TypeOK`, disjoint ownership, epoch/generation fencing against st
 ## 4. Modeling Fidelity Gate (Five Calibration Rules)
 
 1. **Atomicity, Topology & Outer-Entry Fidelity**: Split across lock releases, non-atomic read-check-write, multi-variable publication, async/IO hops, `k/N` init vs. reverse rollback, and timeout/cancel/error paths; serialize co-hosted actors sharing one executor/lock; route through outermost wrappers.
-2. **Hostile Environment & Assumption Ledger**: Model adversarial recurrent faults (reorder, duplicate, loss, ABA, cancel, crash/restart, unknown wire capabilities); log excluded faults/fairness/folded-out `atomicity` or `abstraction` details with `file:line` backing and lower-level verifier handoffs (`loom`/CBMC/sanitizer/parity/durability).
+2. **Hostile Environment & Assumption Ledger**:
+   - Model adversarial recurrent faults (reorder, duplicate, loss, ABA, cancel, crash/restart, unknown wire capabilities).
+   - Log excluded faults/fairness/folded-out `atomicity` or `abstraction` details with `file:line` backing and lower-level verifier handoffs (`loom`/CBMC/sanitizer/parity/durability).
 3. **Small-Scope Minimums & Dynamic Lifecycle**: Use `>= 2` actors, `>= 3` epochs for ABA, `C >= 2` with `>= C + 1` requests for exhaustion/eviction, exact `QF_BV` widths, and interleaved `Create/Open`, `Destroy/Close`, `Reconfigure` transitions.
 4. **Five-Way Fidelity Calibration**: Zero dead actions + reachable recovery milestones + `>= 1` prod caller; `1:1` anti-Flag-Echo `_Buggy.cfg` kills + manual trace plausibility check; bidirectional traceability (`model <-> code`); two-sided guard exactness + `Advertised(s) => Admissible(s)`; optional deterministic trace replay tests.
 5. **Red-Flag Veto**: Reject models failing any rule above; see [references/audit-templates.md](./references/audit-templates.md).

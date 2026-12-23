@@ -41,18 +41,6 @@ def resolve_z3_python(root: Path) -> Path | None:
     return None
 
 
-def _run_sanitize(root: Path) -> int:
-    return subprocess.run(
-        [
-            sys.executable, "-B",
-            str(root / "scripts" / "preflight_sanitize.py"),
-            "--root", str(root),
-            "--check-skill-decoupling",
-        ],
-        check=False,
-    ).returncode
-
-
 def main() -> int:
     shared_dir = REPO_ROOT.parent / "scripts"
     allow_missing_z3 = "--allow-missing-z3" in sys.argv[1:]
@@ -79,22 +67,16 @@ def main() -> int:
             allow_rules_agents_md=False,
             test_python=str(z3_py) if z3_py is not None else sys.executable,
             extra_test_env=extra_env,
-            extra_check_fn=_run_sanitize,
         )
         if rc == 0 and z3_py is None:
             print("VERIFY PARTIAL / UNVERIFIED (z3-solver/mcp missing; skipped Z3 MCP tests)")
-        elif rc == 0:
-            print(f"PLUGIN VERIFY PASSED | root={REPO_ROOT} | errors=0")
         return rc
 
-    tp = subprocess.run(
+    return subprocess.run(
         [str(z3_py) if z3_py else sys.executable, "-B", "-m", "unittest", "discover", "-s", str(REPO_ROOT / "tests"), "-v"],
         cwd=str(REPO_ROOT),
         check=False,
-    )
-    if tp.returncode != 0:
-        return tp.returncode
-    return _run_sanitize(REPO_ROOT)
+    ).returncode
 
 
 if __name__ == "__main__":

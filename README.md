@@ -10,7 +10,7 @@ A portable AI coding agent plugin providing:
    - `protocol-model-checking`: TLA+/TLC, Rust `loom`/`proptest`/`kani`, and C `cbmc` workflows.
 3. **Thin Native Utilities**:
    - `skills/arch-boundary-audit/scripts/run_tlc.py` (`<= 150 L`, pure stdlib): Runs `SANY`, positive TLC (`-coverage 1`, `distinct_states > 0`, `0` dead actions), and parallel `*_Buggy*.cfg` mutation kills directly via native Java/`tla2tools.jar` or `tlc`/`sany`.
-   - `scripts/preflight_sanitize.py` (zero permanent exemptions) and `tests/test_formal_verification.py`.
+   - `tests/test_formal_verification.py`: Verifies `z3_mcp_server.py`, `run_tlc.py` (`<= 150 L` live `TokenLease.tla`), and skill hygiene.
 
 ## Setup & Verification
 

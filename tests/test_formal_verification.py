@@ -6,7 +6,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -17,8 +16,6 @@ RUN_TLC = AUDIT_DIR / "scripts" / "run_tlc.py"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-import preflight_sanitize  # noqa: E402
-
 try:
     import z3_mcp_server  # noqa: E402
 except ImportError:
@@ -27,6 +24,7 @@ except ImportError:
 REMOVED_PATHS = (
     "tools/agy-formal",
     "bin",
+    "scripts/preflight_sanitize.py",
     "skills/arch-boundary-audit/scripts/audit_report_template.py",
     "skills/arch-boundary-audit/scripts/render_audit_report.py",
     "skills/arch-boundary-audit/scripts/collect_tlc_results.py",
@@ -37,6 +35,7 @@ REMOVED_PATHS = (
 STALE_REFS = (
     "agy-formal",
     "agy-gate",
+    "preflight_sanitize.py",
     "render_audit_report.py",
     "audit_report_template.py",
     "collect_tlc_results.py",
@@ -44,35 +43,11 @@ STALE_REFS = (
 
 
 class FormalVerificationSelfTest(unittest.TestCase):
-    def test_preflight_sanitize_zero_exemptions_and_leaks(self) -> None:
-        self.assertEqual(preflight_sanitize.DEFAULT_ALLOW_PATHS, set())
-        findings_fv = preflight_sanitize.scan_root(REPO_ROOT, set(), check_skill_decoupling=True)
-        self.assertEqual(findings_fv, [], f"unexpected findings in formal-verification: {findings_fv}")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            sample_py = tmp_path / "sample.py"
-            sample_py.write_text(
-                "\n".join([
-                    "a = '" + "D" + ":\\\\private\\\\build.log'",
-                    "b = 'file:///c" + "%3A/Users/alice/secret'",
-                    "c = '" + "github_" + "pat_" + "1234567890abcdefghijklmno'",
-                    "d = '" + "AKIA" + "1234567890ABCDEF'",
-                    "e = 'https://" + "dev:pass123" + "@example.com/repo.git'",
-                ]) + "\n",
-                encoding="utf-8",
-            )
-            hook_file = tmp_path / "pre-commit"
-            hook_file.write_bytes(b"#!/bin/sh\r\necho '/home/" + b"alice/work/run'\r\n")
-            joined = "\n".join(preflight_sanitize.scan_root(tmp_path, set()))
-            for tag in ("WIN_ABS_PATH", "WIN_URL_ABS_PATH", "TOKEN_PREFIX", "BASIC_AUTH_URL", "CRLF_SHELL_SCRIPT", "UNIX_HOME_PATH"):
-                self.assertIn(tag, joined)
-
     def test_removed_engines_and_html_scripts(self) -> None:
         for rel in REMOVED_PATHS:
             self.assertFalse((REPO_ROOT / rel).exists(), f"removed path still exists: {rel}")
 
-    def test_skills_frontmatter_lf_and_no_stale_refs(self) -> None:
+    def test_skills_frontmatter_lf_length_and_no_stale_refs(self) -> None:
         skills = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
         self.assertEqual(len(skills), 4)
         for smd in skills:
@@ -82,6 +57,15 @@ class FormalVerificationSelfTest(unittest.TestCase):
             self.assertTrue(text.startswith("---\n") and "name:" in text and "description:" in text, smd)
             for dead in STALE_REFS:
                 self.assertNotIn(dead, text, f"stale reference '{dead}' in {smd}")
+        for rel in ("skills/formal-verification/SKILL.md", "skills/arch-boundary-audit/SKILL.md"):
+            body = (REPO_ROOT / rel).read_text(encoding="utf-8").split("\n---\n", 1)[1]
+            in_fence = False
+            for idx, ln in enumerate(body.splitlines(), 1):
+                if ln.lstrip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if not in_fence and not ln.lstrip().startswith("|"):
+                    self.assertLess(len(ln), 340, f"{rel} body line {idx} len={len(ln)} >= 340")
 
     def test_z3_mcp_server_proved_and_vacuous(self) -> None:
         if z3_mcp_server is None:
