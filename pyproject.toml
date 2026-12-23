@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "formal-verification-mcp"
-version = "1.1.0"
+version = "1.2.0"
 description = "Local Z3 SMT-LIB2 MCP server with anti-vacuity SAT witnesses and batch proving for formal verification workflows."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,4 +1,4 @@
-"""Minimal reference lease implementation anchored by examples/minimal-pass-bundle.json."""
+"""Minimal reference lease implementation paired with TokenLease.tla."""
 
 from dataclasses import dataclass
 

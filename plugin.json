@@ -1,12 +1,12 @@
 {
   "name": "formal-verification",
-  "displayName": "Formal Verification & Tri-Pillar Audit",
-  "version": "1.1.0",
-  "description": "Local Z3 SMT-LIB2 theorem prover MCP server and tri-pillar formal verification skills (structural DAG boundary gates, Z3 QF_BV anti-vacuity proofs with source anchoring, TLA+/TLC concurrency model checking with mandatory _Buggy mutation falsification, and zero-dependency interactive HTML audit reports).",
+  "displayName": "Formal Verification",
+  "version": "1.2.0",
+  "description": "Local Z3 SMT-LIB2 theorem prover MCP server and concise domain pitfall cards for Z3 QF_BV anti-vacuity proofs, TLA+/TLC paired _Buggy mutation checks, and architectural boundary invariants.",
   "suggestedPrompts": [
-    "Run a tri-pillar architectural boundary audit on this codebase and render an HTML report",
     "Prove this wrap-around and buffer bounds arithmetic with Z3 QF_BV and check for vacuity",
-    "Model this concurrent state machine in TLA+ with a paired _Buggy mutation config"
+    "Model this concurrent state machine in TLA+ with a paired _Buggy mutation config",
+    "Check layer DAG boundaries and source constant anchors for drift"
   ],
   "author": "Noosak",
   "repository": "https://github.com/Noosak/formal-verification"

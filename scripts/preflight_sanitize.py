@@ -58,10 +58,8 @@ CONTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-# Strictly exempt only the intentional negative JSON fixture demonstrating leak detection.
-DEFAULT_ALLOW_PATHS = {
-    "examples/minimal-fail-bundle.json",
-}
+# Zero permanent exemptions; all tracked artifacts must pass sanitization.
+DEFAULT_ALLOW_PATHS: set[str] = set()
 
 
 def _git_unignored_files(root: Path) -> list[Path] | None:

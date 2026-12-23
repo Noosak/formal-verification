@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -42,39 +41,28 @@ def resolve_z3_python(root: Path) -> Path | None:
     return None
 
 
-def _render_golden_html(root: Path) -> int:
-    audit_dir = root / "skills" / "arch-boundary-audit"
-    with tempfile.TemporaryDirectory() as tmp:
-        out_html = Path(tmp) / "minimal-pass-verify.html"
-        proc = subprocess.run(
-            [
-                sys.executable, "-B",
-                str(audit_dir / "scripts" / "render_audit_report.py"),
-                "--input", str(audit_dir / "examples" / "minimal-pass-bundle.json"),
-                "--output", str(out_html),
-                "--repo-root", str(audit_dir),
-                "--reject-abs-paths",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        print(proc.stdout, end="")
-        if proc.returncode != 0 or "Gate=PASSED" not in proc.stdout:
-            print("VERIFY FAILED (golden fixture HTML render gate failed)", file=sys.stderr)
-            return 2
-    return 0
+def _run_sanitize(root: Path) -> int:
+    return subprocess.run(
+        [
+            sys.executable, "-B",
+            str(root / "scripts" / "preflight_sanitize.py"),
+            "--root", str(root),
+            "--check-skill-decoupling",
+        ],
+        check=False,
+    ).returncode
 
 
 def main() -> int:
     shared_dir = REPO_ROOT.parent / "scripts"
     allow_missing_z3 = "--allow-missing-z3" in sys.argv[1:]
-    install_hooks = "--install-hooks" in sys.argv[1:]
-    z3_py = None if install_hooks else resolve_z3_python(REPO_ROOT)
-    if not install_hooks and z3_py is None and not allow_missing_z3:
+    if "--install-hooks" in sys.argv[1:]:
+        return subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "config", "core.hooksPath", ".githooks"],
+            check=False,
+        ).returncode
+    z3_py = resolve_z3_python(REPO_ROOT)
+    if z3_py is None and not allow_missing_z3:
         print(
             "VERIFY FAILED: z3-solver + mcp Python environment not found (.venv / venvs/z3). "
             "Run `python scripts/setup.py` or pass --allow-missing-z3.",
@@ -91,31 +79,22 @@ def main() -> int:
             allow_rules_agents_md=False,
             test_python=str(z3_py) if z3_py is not None else sys.executable,
             extra_test_env=extra_env,
-            extra_check_fn=_render_golden_html,
+            extra_check_fn=_run_sanitize,
         )
-        if rc == 0 and z3_py is None and not install_hooks:
+        if rc == 0 and z3_py is None:
             print("VERIFY PARTIAL / UNVERIFIED (z3-solver/mcp missing; skipped Z3 MCP tests)")
+        elif rc == 0:
+            print(f"PLUGIN VERIFY PASSED | root={REPO_ROOT} | errors=0")
         return rc
 
-    if install_hooks:
-        return subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "config", "core.hooksPath", ".githooks"], check=False
-        ).returncode
-    # Minimal standalone fallback when cloned outside the superproject.
     tp = subprocess.run(
         [str(z3_py) if z3_py else sys.executable, "-B", "-m", "unittest", "discover", "-s", str(REPO_ROOT / "tests"), "-v"],
-        cwd=str(REPO_ROOT), check=False,
+        cwd=str(REPO_ROOT),
+        check=False,
     )
     if tp.returncode != 0:
         return tp.returncode
-    rc = _render_golden_html(REPO_ROOT)
-    if rc != 0:
-        return rc
-    return subprocess.run(
-        [sys.executable, "-B", str(REPO_ROOT / "scripts" / "preflight_sanitize.py"),
-         "--root", str(REPO_ROOT), "--check-skill-decoupling"],
-        check=False,
-    ).returncode
+    return _run_sanitize(REPO_ROOT)
 
 
 if __name__ == "__main__":
