@@ -18,13 +18,13 @@ Best for: sliding-window transport, resource borrow/return ownership, producer/c
    - **No ghost/duplicate completion**: every completed sequence number was sent and not yet retired.
    - **No leak**: cancelled or timed-out entries always return to the free set.
 3. **High-risk TLA+ modeling idioms**:
-   - Split async dispatch into dequeue (unlocked) -> callback (locked) while keeping `Rearm`/`Stop` enabled.
-   - Model `pending_count` occupancy and monotonic `write_seq == flushed_seq` compare-clear instead of a single boolean `busy` or blind `clear_dirty()`.
-   - Update lazy-restore `used`/`dirty` shadow flags at the lowest bus/register choke point (including raw passthrough), keyed per target/endpoint.
-   - For framed byte streams over an SPSC ring kept open across pause/resume/reconfig, model partial-header consumption (`1..hdr_len-1` bytes).
+   - Split async dispatch into unlocked dequeue -> locked callback while keeping re-arm and stop/cancel actions enabled.
+   - Model an explicit pending count and monotonic sequence-number comparison before clearing dirty state, instead of a single boolean busy flag or unconditional clear.
+   - Update per-endpoint lazy-restore dirty state at the lowest shared I/O or register choke point (including raw passthrough paths) so state changes cannot bypass tracking.
+   - If a framed stream ring buffer stays open across pause/resume/reconfig transitions, model partially consumed frame headers (`1..hdr_len-1` bytes) across those transitions.
    - Model recurrent loss, reorder, duplication, partial completion-reset failures, and non-interference on shared budgets so `WF_vars(Next)` liveness is non-vacuous.
 4. **Mutation & coverage discipline**:
-   - Require `on_disk_buggy_cfgs == executed_mutations == killed_mutations` with zero orphan `*_Buggy*.cfg` files.
+   - Verify every mutation config (`*_Buggy*.cfg`) on disk is executed and fails as expected, with zero unexecuted orphan mutation files.
    - Never add `SF` fairness hacks solely to pass liveness or disable actions with `FALSE /\`.
 5. **Native execution**:
    ```bash

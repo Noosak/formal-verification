@@ -55,4 +55,4 @@ Encode exact state enums and guard predicates to prove:
 - Keep proofs modular (one invariant per call) so Z3 finishes in milliseconds.
 - On `UNKNOWN`/timeout in nonlinear math (`NIA` / large `bvmul`), split into lemmas, narrow bit-width (8/16-bit) to hunt counterexamples first, or isolate the nonlinear term.
 - **Out of boundary**: Multi-actor interleavings (`protocol-model-checking`), continuous physics, or float/SIMD hardware parity.
-- **Fail-closed stop**: Stop on `VACUOUS_ASSUMPTIONS`, unresolved `UNKNOWN`/timeout, `ANCHOR DRIFT`, or offline `z3_smt` (`[BLOCKED_MISSING_PREREQ]`).
+- **Fail-closed stop**: Stop on `VACUOUS_ASSUMPTIONS`, unresolved `UNKNOWN`/timeout, mismatched source constants/bit-widths, or offline `z3_smt` (`[BLOCKED_MISSING_PREREQ]`).

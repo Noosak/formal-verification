@@ -19,7 +19,7 @@ Run for explicit boundary audits, major cross-layer refactors, or formal boundar
    - Private FFI encapsulation (no raw FFI past public exports).
    - Transitive closure across re-exports and path imports (no laundering).
    - Non-empty parsed edges assertion (fail closed on `0` edges).
-   - Strict test/prod separation (disjunctive guards treated as prod).
+   - Strict test/prod separation (treat OR-combined prod/test compile guards such as `#[cfg(any(test, ...))]` as production code).
    - Negative self-tests injecting forbidden edges that MUST fail.
 4. **Global Acyclicity**: Prove topological rank (`order(u) > order(v)` per edge `u -> v`) via DAG check and/or Z3.
 
@@ -39,7 +39,7 @@ Enforces `SANY` pass, `distinct_states > 0`, `-coverage 1` with `0` dead actions
 1. **Atomicity & Outer Entry**: Split across lock releases, non-atomic RMW, multi-var publish, async/IO hops, `k/N` init vs. rollback, and cancel/error paths; serialize shared-executor actors; route through outermost wrappers.
 2. **Hostile Env & Ledger**: Model recurrent faults (loss, reorder, dup, ABA, cancel, restart, unknown caps); log excluded faults/fairness/seams with `file:line` and lower-level handoffs.
 3. **Small-Scope Minimums**: `>= 2` actors, `>= 3` epochs (ABA), `C >= 2` with `>= C + 1` requests, exact `QF_BV` widths, interleaved `Create`/`Destroy`/`Reconfigure`.
-4. **Five-Way Calibration**: `0` dead actions + reachable recovery + `>= 1` prod caller; natural `1:1` `_Buggy.cfg` kills + trace check; `model <-> code` traceability; guard exactness + `Advertised => Admissible`; optional trace replay.
+4. **Model-Fidelity Checklist**: Verify all five checks: (1) `0` dead actions + reachable recovery + `>= 1` prod caller (Mode B); (2) natural `1:1` `_Buggy.cfg` kills + trace check; (3) `model <-> code` traceability; (4) if-and-only-if guard exactness + `Advertised => Admissible`; (5) optional trace replay.
 5. **Veto**: Reject models failing any rule above; see [references/audit-templates.md](./references/audit-templates.md).
 
 ## Stop Conditions

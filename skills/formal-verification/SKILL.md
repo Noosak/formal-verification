@@ -10,10 +10,10 @@ Use formal methods selectively where exhaustive proof beats sampling — **highe
 ## 1. When Formal Verification Earns Its Cost
 
 **High-ROI targets (verify before expanding implementation):**
-- Boundary & admission coherence (`Advertised(s) => Admissible(s)` across **all** negotiated block/packet/page/word granularities, consolidated to one canonical decision source via `Extract-and-Retire`).
+- Boundary & admission coherence (`Advertised(s) => Admissible(s)` across **all** negotiated block/packet/page/word granularities, consolidated into one canonical decision source with legacy duplicates removed).
 - Modular bit-vector wrap-around, `offset + len` ingress bounds, codec/refactor equivalence, and isolated local monotonic timebases.
-- Two-sided guard exactness, idempotent trigger consumption, monotonic `RetryBudget`, and `enter != exit` hysteresis.
-- Decoupled IPC/wire capability & version negotiation, lossless discrete control vs. counted lossy rings, `1-to-N` multiplexed pools, and `flush-before-wait` liveness.
+- If-and-only-if guard exactness (prove both sufficiency `A => B` and necessity `B => A`), idempotent trigger consumption, monotonic `RetryBudget`, and `enter != exit` hysteresis.
+- Decoupled IPC/wire capability & version negotiation, lossless discrete control vs. counted lossy rings, `1-to-N` multiplexed pools, and flushing outbound buffers before blocking on a peer response (deadlock freedom).
 - Dynamic lifecycle, monotonic `generation`/`epoch` fencing (anti-ABA), `k/N` partial-init reverse rollback, **Drain-Before-Free teardown** (`Stop -> Cancel -> Drain -> Free`), and narrow `unsafe` pointer/bounds logic.
 
 **Skip formal verification when:**
@@ -33,7 +33,7 @@ Use formal methods selectively where exhaustive proof beats sampling — **highe
 ## 3. Canonical Proof Hygiene (Applies to All Formal Skills)
 
 1. **Anti-vacuity first**: Prove preconditions are `SAT` with a concrete witness before trusting `(not property)` `UNSAT` (`check_vacuity=True`). Ban `sorry`, `admit`, `assume(false)`, and circular assumptions (`assume(P)` to prove `P`).
-2. **Dual-witness falsification**: Pair every positive proof/model pass with a natural failing counterexample or `1:1` `*_Buggy*.cfg` mutation kill (`Enable* = FALSE`). Ban Flag-Echo mutations (`IF guard THEN safe ELSE bad' = TRUE`).
+2. **Falsification pairing**: Pair every positive proof/model pass with a natural failing counterexample or a `1:1` mutated `*_Buggy*.cfg` that disables a real guard/invariant (ban trivial flag-to-error shortcuts like `IF guard THEN safe ELSE bad' = TRUE`).
 3. **Executable source anchoring & anti-drift**: Parse constants, bit-widths, and guards directly from source (failing on `DRIFT`), bind claims to `file:line` spans, and validate cross-boundary contracts via shared fixtures instead of symmetric mocks. Tag unmeasured premises `[Unverified Environment Axiom]`.
 4. **Fidelity & seam handoff**: Match execution topology (serialize shared-executor actors), enter through outermost wrappers, and record an explicit **Lower-Level Verifier Handoff** (`loom`, CBMC, sanitizer, CPU numerical parity, or crash-durability test) for every folded-out atomicity/abstraction seam.
 5. **Fail-closed runners & retirement**: Gate runners must require every configured engine by default (degraded runs need an explicit flag and print `PARTIAL / UNVERIFIED`). Delete or update proofs immediately when contracts change, and turn every counterexample into a failing regression test asserting exact errors and conservation.
